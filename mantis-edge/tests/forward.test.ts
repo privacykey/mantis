@@ -53,8 +53,8 @@ describe("forward header allowlist", () => {
     let fields: Array<{ name?: string; title?: string; text?: string; value?: string }>;
     if (channel === "slack") {
       fields = (capturedBody as { blocks: Array<{ fields?: typeof fields }> }).blocks.flatMap((block) => block.fields ?? []);
-      expect(fields).toContainEqual({ type: "mrkdwn", text: "*Device*\ncamera &lt;garage&gt; *unit*" });
-      expect(fields).toContainEqual({ type: "mrkdwn", text: "*Event*\ndoor &lt;opened&gt; *alarm*" });
+      expect(fields).toContainEqual({ type: "mrkdwn", text: "*Device*\ncamera &lt;garage&gt; *unit*", verbatim: true });
+      expect(fields).toContainEqual({ type: "mrkdwn", text: "*Event*\ndoor &lt;opened&gt; *alarm*", verbatim: true });
     } else if (channel === "discord") {
       fields = (capturedBody as { embeds: Array<{ fields: typeof fields }> }).embeds[0]!.fields;
       expect(fields).toContainEqual({ name: "Device", value: "camera <garage\\> \\*unit\\*", inline: true });

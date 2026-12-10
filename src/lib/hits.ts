@@ -77,6 +77,15 @@ function refererOrigin(referer: string | null | undefined): string | null {
   }
 }
 
+export function isSelfOriginReferer(
+  selfOrigins: readonly string[] | null | undefined,
+  referer: string | null | undefined,
+): boolean {
+  if (!selfOrigins || selfOrigins.length === 0) return false;
+  const origin = refererOrigin(referer);
+  return origin !== null && selfOrigins.includes(origin);
+}
+
 /** A primary hit and its delivery jobs commit together, before acknowledging it. */
 export async function recordHitWithNotifications(
   key: Key,
@@ -91,8 +100,7 @@ export async function recordHitWithNotifications(
     // detections. Recording them would anchor the dedupe window and use up the
     // duplicate cap, masking the clone-site hit the key exists to catch. The
     // Referer is client-supplied, but a match only drops that request's own hit.
-    const origin = refererOrigin(values.referer);
-    if (origin && current.selfOrigins.includes(origin)) return null;
+    if (isSelfOriginReferer(current.selfOrigins, values.referer)) return null;
     const decision = await decideHitRecording(current.id, current.dedupeWindowSeconds, tx);
     if (!decision.record) return null;
     const [hit] = await tx.insert(hits).values({

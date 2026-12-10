@@ -8,12 +8,15 @@ LABEL io.hass.version="$BUILD_VERSION" \
       io.hass.type="app" \
       io.hass.arch="$BUILD_ARCH"
 
-RUN apk add --no-cache iproute2 iputils
+RUN apk add --no-cache iproute2 iputils \
+  && addgroup -S mantis && adduser -S mantis -G mantis
 
 WORKDIR /app
 COPY package.json ./
 COPY bin ./bin
 COPY run.sh /run.sh
-RUN chmod +x /run.sh
+RUN chmod +x /run.sh && chown -R mantis:mantis /app /run.sh
+
+USER mantis
 
 CMD ["/run.sh"]

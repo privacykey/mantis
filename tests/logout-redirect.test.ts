@@ -44,4 +44,32 @@ describe("logout redirect", () => {
     await expect(POST(new NextRequest("http://localhost:3000/logout", { method: "POST" })))
       .rejects.toThrow("session store unavailable");
   });
+
+  it("rejects cross-origin and same-site sibling-subdomain logout POSTs", async () => {
+    const sameSiteSubdomain = await POST(
+      new NextRequest("https://mantis.example.com/logout", {
+        method: "POST",
+        headers: {
+          host: "mantis.example.com",
+          origin: "https://bait.example.com",
+          "sec-fetch-site": "same-site",
+        },
+      }),
+    );
+    expect(sameSiteSubdomain.status).toBe(403);
+    expect(clear).not.toHaveBeenCalled();
+
+    const sameOrigin = await POST(
+      new NextRequest("https://mantis.example.com/logout", {
+        method: "POST",
+        headers: {
+          host: "mantis.example.com",
+          origin: "https://mantis.example.com",
+          "sec-fetch-site": "same-origin",
+        },
+      }),
+    );
+    expect(sameOrigin.status).toBe(303);
+    expect(clear).toHaveBeenCalledOnce();
+  });
 });

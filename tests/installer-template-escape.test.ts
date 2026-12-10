@@ -119,4 +119,35 @@ describe("installer templates neutralise hostile memos", () => {
     });
     expect(files.files["install.sh"]).not.toMatch(/^rm -rf \/$/m);
   });
+
+  it("strips Unicode smart quotes from Windows device bundle PowerShell strings", () => {
+    const vector = getVector("windows", "logon")!;
+    const files = buildDeviceBundleFiles({
+      deviceName: "Lab\u201d; Start-Process calc; #\u201c",
+      os: "windows",
+      vectors: [
+        {
+          vector,
+          key: { id: base.keyId, publicId: "abc123", memo: "m" },
+          installer: buildInstaller(vector.installType, { ...base, memo: "m" }),
+        },
+      ],
+    });
+    const installWriteHost = files.files["install.ps1"]!.split("\n").find((l) => l.startsWith("Write-Host"))!;
+    const uninstallWriteHost = files.files["uninstall.ps1"]!.split("\n").find((l) => l.startsWith("Write-Host"))!;
+    expect(installWriteHost).not.toMatch(/[\u2018-\u201f]/);
+    expect(uninstallWriteHost).not.toMatch(/[\u2018-\u201f]/);
+  });
+
+  it("percent-encodes template breakout characters in installer URLs and sanitizes keyId", () => {
+    const out = buildInstaller("shell", {
+      url: "https://mantis.example/c/abc?x='$(id)\"`",
+      keyId: "../evil\nExecStartPre=bad",
+      memo: "m",
+    });
+    expect(out.content).not.toContain("$(id)");
+    expect(out.content).not.toContain("../");
+    expect(out.filename).not.toContain("/");
+    expect(out.filename).not.toContain("\n");
+  });
 });

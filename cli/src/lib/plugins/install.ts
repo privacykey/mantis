@@ -147,48 +147,66 @@ export async function installPlugin(spec: InstallSpec): Promise<InstallOutcome> 
     for (const p of lock.plugins) {
       if (p.name === manifestName) continue; // self-replace on upgrade
       // Manifest-only walk — read declared ids, never execute their code.
+      let other;
       try {
-        const other = await loadManifestOnly(pluginDir(p.name));
-        for (const i of stagedPlugin.installers) {
-          if (other.installers.some((x) => x.type === i.type)) {
-            throw new Error(
-              `installer type "${i.type}" already provided by installed plugin "${p.name}"`,
-            );
-          }
-        }
-        for (const f of stagedPlugin.formats) {
-          if (other.formats.some((x) => x.id === f.id)) {
-            throw new Error(
-              `format id "${f.id}" already provided by installed plugin "${p.name}"`,
-            );
-          }
-        }
+        other = await loadManifestOnly(pluginDir(p.name));
       } catch {
         // Broken sibling plugins are treated as having no ids.
+        continue;
+      }
+      for (const i of stagedPlugin.installers) {
+        if (other.installers.some((x) => x.type === i.type)) {
+          throw new Error(
+            `installer type "${i.type}" already provided by installed plugin "${p.name}"`,
+          );
+        }
+      }
+      for (const f of stagedPlugin.formats) {
+        if (other.formats.some((x) => x.id === f.id)) {
+          throw new Error(
+            `format id "${f.id}" already provided by installed plugin "${p.name}"`,
+          );
+        }
       }
     }
 
-    // Upgrade-overwrite is fine; both paths share a filesystem so rename(2)
-    // never returns EXDEV.
-    const final = pluginDir(manifestName);
-    await rm(final, { recursive: true, force: true });
-    await rename(staging, final);
-
+    // Install dependencies and verify the plugin inside staging BEFORE touching
+    // any previously installed copy, so a failed install/upgrade cannot leave a
+    // broken plugin behind or destroy a working previous version.
     // --ignore-scripts is mandatory: npm's lifecycle hooks would otherwise
-    // be RCE on plugin add. Plugins that need a build step must vendor the
-    // compiled artifact.
-    const hasPkg = await fileExists(`${final}/package.json`);
+    // be RCE on plugin add.
+    const hasPkg = await fileExists(`${staging}/package.json`);
     if (hasPkg) {
-      const hasLock = await fileExists(`${final}/package-lock.json`);
+      const hasLock = await fileExists(`${staging}/package-lock.json`);
       const npmArgs = hasLock
         ? ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"]
         : ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"];
-      await exec("npm", npmArgs, { cwd: final });
+      const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+      await exec(npmBin, npmArgs, { cwd: staging });
     }
 
     // One-time entry import + shape check, so broken plugins fail fast at
     // install rather than on first use.
-    const loaded = await loadAndVerifyPlugin(final);
+    const loaded = await loadAndVerifyPlugin(staging);
+
+    const final = pluginDir(manifestName);
+    const backup = `${PLUGIN_INSTALL_DIR}/.backup-${stamp}`;
+    const hadPrevious = await fileExists(final);
+    if (hadPrevious) {
+      await rename(final, backup);
+    }
+    try {
+      await rename(staging, final);
+    } catch (swapErr) {
+      if (hadPrevious) {
+        await rename(backup, final).catch(() => {});
+      }
+      throw swapErr;
+    }
+    if (hadPrevious) {
+      await rm(backup, { recursive: true, force: true }).catch(() => {});
+    }
+
     const entry: LockEntry = {
       name: manifestName,
       requestedRef,

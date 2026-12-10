@@ -102,6 +102,31 @@ describe("delivery recovery", () => {
     await tick(config, state, { ...opts, neighbors });
     assert.deepEqual(urls, ["https://one.example/c/token", "https://two.example/c/token"]);
   });
+
+  it("sanitizes non-Latin1 device names in X-Mantis-Device headers and omits mantis_url from body", async () => {
+    const seen = [];
+    globalThis.fetch = async (_url, init) => {
+      // Constructing Headers validates ByteString just like real fetch().
+      const h = new Headers(init.headers);
+      seen.push({ deviceHeader: h.get("x-mantis-device"), body: JSON.parse(init.body) });
+      return new Response(null, { status: 204 });
+    };
+    const config = {
+      devices: [{
+        name: "Mom\u2019s Camera \uD83D\uDCF7",
+        ip: "192.168.1.60",
+        mantis_url: "https://mantis.example/c/secret-token",
+        allowed: [{ start: "00:00", end: "00:00", days: [] }],
+      }],
+    };
+    const neighbors = parseIpNeighText("192.168.1.60 dev br0 lladdr aa:bb:cc:dd:ee:01 REACHABLE");
+    const state = createState();
+    await tick(config, state, { ...opts, neighbors });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].deviceHeader, "Mom's Camera");
+    assert.equal(seen[0].body.device.name, "Mom\u2019s Camera \uD83D\uDCF7");
+    assert.equal("mantis_url" in seen[0].body.device, false);
+  });
 });
 
 describe("log delivery continuity", () => {

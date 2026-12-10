@@ -66,7 +66,9 @@ export async function GET(req: NextRequest) {
     .from(hits)
     .innerJoin(keys, eq(hits.keyId, keys.id))
     .where(where)
-    .orderBy(desc(hits.occurredAt), desc(hits.id))
+    // Match hits_occurred_idx / hits_key_occurred_idx (DESC NULLS LAST) so
+    // PostgreSQL can use an index-ordered scan instead of sorting all hits.
+    .orderBy(sql`${hits.occurredAt} DESC NULLS LAST`, desc(hits.id))
     .limit(parsed.limit + 1);
 
   const hasMore = rows.length > parsed.limit;

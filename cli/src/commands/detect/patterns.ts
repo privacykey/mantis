@@ -27,7 +27,7 @@ export const URL_PATTERNS: UrlPattern[] = [
   {
     id: "mantis-trigger",
     vendor: "mantis-style trigger URL",
-    regex: /https?:\/\/[^\s"'`<>()\[\]{}]+\/c\/[A-Za-z0-9]{6,32}(?:\?[A-Za-z0-9_=&-]*)?/g,
+    regex: /https?:\/\/[^\s"'`<>()\[\]{}]+\/c\/[A-Za-z0-9_-]{6,512}(?![A-Za-z0-9_-])(?:\?[A-Za-z0-9_=&-]*)?/g,
     severity: "suspicious",
   },
 

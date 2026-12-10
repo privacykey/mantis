@@ -69,7 +69,7 @@ export interface Detector {
  * in one place.
  */
 export const TRIGGER_URL_RE =
-  /https?:\/\/[^\s"'`<>]+\/c\/[A-Za-z0-9]{6,32}(?:\?[A-Za-z0-9_=&-]+)?/g;
+  /https?:\/\/[^\s"'`<>]+\/c\/[A-Za-z0-9_-]{6,512}(?![A-Za-z0-9_-])(?:\?[A-Za-z0-9_=&-]+)?/g;
 
 /**
  * Filename / label fragments that indicate a mantis or legacy canary

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Detector, Finding } from "../types.js";
 import { TRIGGER_URL_RE } from "../types.js";
 
-const SERVICE_RE = /^(mantis|canary)(?:-wake)?(?:-[A-Za-z0-9]+)?\.service$/;
+const SERVICE_RE = /^(mantis|canary)(?:-wake)?(?:-[A-Za-z0-9_-]+)?\.service$/;
 const NM_NAME_RE = /^99-(?:mantis|canary)-[A-Za-z0-9_-]+$/;
 
 type ScanResult = { findings: Finding[]; permissionDenied: string[] };

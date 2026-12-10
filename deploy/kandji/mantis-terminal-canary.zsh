@@ -129,11 +129,18 @@ if [[ "$trigger_url" != http* || $reverify -eq 1 ]]; then
   fi
   body+="}"
 
+  # Pass Authorization via a 0600 temp curl config so the token never appears in ps argv.
+  curl_cfg=$(umask 077 && mktemp) || exit 3
+  trap 'rm -f "${curl_cfg:-}"' EXIT
+  printf 'header = "Authorization: Bearer %s"\n' "$(json_escape "$MANTIS_ENROLL_KEY")" > "$curl_cfg" || exit 3
+
   response=$(curl -sS -m 20 -w $'\n%{http_code}' \
     -X POST "$MANTIS_BASE_URL/api/keys" \
-    -H "Authorization: Bearer $MANTIS_ENROLL_KEY" \
+    -K "$curl_cfg" \
     -H "Content-Type: application/json" \
     -d "$body" 2>/dev/null)
+  rm -f "$curl_cfg"
+  curl_cfg=""
   http_code=${response##*$'\n'}
   payload=${response%$'\n'*}
   detail=${${payload:-no response}[1,400]}
@@ -182,13 +189,13 @@ if [[ "$trigger_url" != http* || $reverify -eq 1 ]]; then
       exit 2
     fi
 
-    install -d -m 0755 -o root -g wheel "$STATE_DIR"
-    printf '%s\n' "$trigger_url" > "$URL_FILE"
-    chmod 0644 "$URL_FILE"
-    chown root:wheel "$URL_FILE"
-    printf 'verified\n' > "$VERIFIED_FILE"
-    chmod 0644 "$VERIFIED_FILE"
-    chown root:wheel "$VERIFIED_FILE"
+    install -d -m 0755 -o root -g wheel "$STATE_DIR" || exit 3
+    printf '%s\n' "$trigger_url" > "$URL_FILE" || exit 3
+    chmod 0644 "$URL_FILE" || exit 3
+    chown root:wheel "$URL_FILE" || exit 3
+    printf 'verified\n' > "$VERIFIED_FILE" || exit 3
+    chmod 0644 "$VERIFIED_FILE" || exit 3
+    chown root:wheel "$VERIFIED_FILE" || exit 3
     if (( reverify )); then
       echo "re-verified ${serial} (HTTP $http_code)"
     else
@@ -198,8 +205,8 @@ if [[ "$trigger_url" != http* || $reverify -eq 1 ]]; then
 fi
 
 # ─── 2. Install the tripwire snippet (always rewritten to current version) ───
-install -d -m 0755 -o root -g wheel "$STATE_DIR"
-cat > "$SNIPPET" <<'EOSNIPPET'
+install -d -m 0755 -o root -g wheel "$STATE_DIR" || exit 3
+cat > "$SNIPPET" <<'EOSNIPPET' || exit 3
 # Mantis terminal-open canary (managed by IT via Kandji).
 # Notifies IT when an interactive terminal session starts on this machine.
 # Sourced from /etc/zprofile for login shells; fires only when the shell is
@@ -232,8 +239,8 @@ case "$-" in
     ;;
 esac
 EOSNIPPET
-chmod 0644 "$SNIPPET"
-chown root:wheel "$SNIPPET"
+chmod 0644 "$SNIPPET" || exit 3
+chown root:wheel "$SNIPPET" || exit 3
 
 # ─── 3. Ensure the managed block in /etc/zprofile ────────────────────────────
 source_line='[ -f "/Library/Application Support/Mantis/terminal-canary.sh" ] && . "/Library/Application Support/Mantis/terminal-canary.sh"'
@@ -241,6 +248,7 @@ source_line='[ -f "/Library/Application Support/Mantis/terminal-canary.sh" ] && 
 needs_block=1
 if [[ -f "$ZPROFILE" ]] &&
    grep -qxF "$MARK_BEGIN" "$ZPROFILE" &&
+   grep -qxF "$MARK_END" "$ZPROFILE" &&
    grep -qxF "$source_line" "$ZPROFILE"; then
   needs_block=0
 fi
@@ -248,17 +256,29 @@ fi
 if (( needs_block )); then
   tmp=$(mktemp) || exit 3
   if [[ -f "$ZPROFILE" ]]; then
-    # Strip any previous managed block, then re-append the current one.
-    awk -v b="$MARK_BEGIN" -v e="$MARK_END" \
-      '($0==b){skip=1} (!skip){print} ($0==e){skip=0}' "$ZPROFILE" > "$tmp" || { rm -f "$tmp"; exit 3; }
+    # Strip any previous managed block, failing closed if MARK_BEGIN has no
+    # matching MARK_END so a corrupted marker can never truncate /etc/zprofile.
+    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
+      ($0==b){ if (skip) { err=1 }; skip=1; next }
+      ($0==e){ if (!skip) { err=1 }; skip=0; next }
+      (!skip){ print }
+      END { if (skip || err) exit 2 }
+    ' "$ZPROFILE" > "$tmp" || {
+      rc=$?
+      rm -f "$tmp"
+      if (( rc == 2 )); then
+        echo "refusing to modify $ZPROFILE: unmatched managed block markers" >&2
+      fi
+      exit 3
+    }
   fi
   {
     printf '\n%s\n' "$MARK_BEGIN"
     printf '%s\n' "$source_line"
     printf '%s\n' "$MARK_END"
-  } >> "$tmp"
-  chmod 0644 "$tmp"
-  chown root:wheel "$tmp"
+  } >> "$tmp" || { rm -f "$tmp"; exit 3; }
+  chmod 0644 "$tmp" || { rm -f "$tmp"; exit 3; }
+  chown root:wheel "$tmp" || { rm -f "$tmp"; exit 3; }
   mv "$tmp" "$ZPROFILE" || { rm -f "$tmp"; exit 3; }
   echo "installed managed block in $ZPROFILE"
 fi

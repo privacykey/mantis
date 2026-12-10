@@ -21,7 +21,7 @@ function isPrivateV4(addr: string): boolean {
   if (a === 127) return true; // loopback
   if (a === 169 && b === 254) return true; // link-local + AWS/GCP/Azure metadata
   if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-  if (a === 192 && b === 0) return true; // 192.0.0.0/24 IETF protocol assignments (+ TEST-NET-1 192.0.2.0/24)
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24 IETF protocol assignments + TEST-NET-1 192.0.2.0/24
   if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 6to4 relay anycast
   if (a === 192 && b === 168) return true; // RFC1918
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking

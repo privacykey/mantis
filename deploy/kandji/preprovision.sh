@@ -85,7 +85,17 @@ printable() {
   printf '%s' "${out:0:300}"
 }
 
-echo "serial,device_name,key_id,trigger_url,reused" > "$OUT_CSV"
+(umask 077 && echo "serial,device_name,key_id,trigger_url,reused" > "$OUT_CSV")
+chmod 0600 "$OUT_CSV"
+
+# Pass Bearer tokens via 0600 temp curl config files so neither the Kandji API
+# token nor the full-scope Mantis API key ever appears in `ps` process args.
+curl_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+KANDJI_CURL_CFG=$(umask 077 && mktemp)
+MANTIS_CURL_CFG=$(umask 077 && mktemp)
+trap 'rm -f "${KANDJI_CURL_CFG:-}" "${MANTIS_CURL_CFG:-}"' EXIT
+printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$KANDJI_API_TOKEN")" > "$KANDJI_CURL_CFG"
+printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$MANTIS_API_KEY")" > "$MANTIS_CURL_CFG"
 
 limit=300
 offset=0
@@ -99,7 +109,7 @@ fail() { # serial, name, reason
 
 while :; do
   page=$(curl -fsS -m 60 \
-    -H "Authorization: Bearer $KANDJI_API_TOKEN" \
+    -K "$KANDJI_CURL_CFG" \
     "$KANDJI_API_URL/api/v1/devices?platform=Mac&limit=$limit&offset=$offset")
 
   count=$(jq 'length' <<<"$page")
@@ -129,7 +139,7 @@ while :; do
     # </dev/null so curl can never eat the while-read loop's stdin.
     resp=$(curl -sS -m 30 -w $'\n%{http_code}' \
       -X POST "$MANTIS_BASE_URL/api/keys" \
-      -H "Authorization: Bearer $MANTIS_API_KEY" \
+      -K "$MANTIS_CURL_CFG" \
       -H "Content-Type: application/json" \
       -d "$body" </dev/null) || true
     code=${resp##*$'\n'}

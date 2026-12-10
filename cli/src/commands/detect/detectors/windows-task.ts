@@ -12,9 +12,10 @@ export const windowsTaskDetector: Detector = {
   async run() {
     const findings: Finding[] = [];
 
-    // `/fo csv /v` gives a verbose CSV. The task names show up in column 0
-    // (TaskName) as backslash-prefixed paths like `\Mantis Logon abc12345`.
-    const res = spawnSync(systemExe("schtasks"), ["/query", "/fo", "csv", "/v"], {
+    // `/fo csv` (without `/v`) puts TaskName in column 0 as a backslash-prefixed
+    // path like `\Mantis Logon abc12345` across all Windows locales. (With `/v`,
+    // column 0 is HostName and column 1 is TaskName.)
+    const res = spawnSync(systemExe("schtasks"), ["/query", "/fo", "csv"], {
       encoding: "utf8",
     });
     if (res.error || res.status !== 0) {
@@ -26,13 +27,12 @@ export const windowsTaskDetector: Detector = {
       };
     }
 
-    // CSV parsing is intentionally cheap — we only care about the first column.
     const lines = String(res.stdout).split(/\r?\n/);
     for (const line of lines) {
       if (!line) continue;
-      const taskName = parseFirstCsvCell(line);
+      const cells = parseLeadingCsvCells(line, 2);
+      const taskName = cells.find((c) => TASK_NAME_RE.test(c)) ?? null;
       if (!taskName) continue;
-      if (!TASK_NAME_RE.test(taskName)) continue;
 
       findings.push({
         kind: "windows-task",
@@ -47,14 +47,37 @@ export const windowsTaskDetector: Detector = {
   },
 };
 
-function parseFirstCsvCell(line: string): string | null {
-  // Cell is either "quoted, with commas" or unquoted. Find the first.
-  if (line.startsWith('"')) {
-    const end = line.indexOf('"', 1);
-    if (end === -1) return null;
-    return line.slice(1, end);
+function parseLeadingCsvCells(line: string, maxCells: number): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < line.length && out.length < maxCells) {
+    if (line[i] === '"') {
+      i++;
+      let cell = "";
+      while (i < line.length) {
+        if (line[i] === '"') {
+          if (line[i + 1] === '"') {
+            cell += '"';
+            i += 2;
+          } else {
+            i++;
+            break;
+          }
+        } else {
+          cell += line[i++];
+        }
+      }
+      out.push(cell);
+      if (line[i] === ",") i++;
+    } else {
+      const comma = line.indexOf(",", i);
+      if (comma === -1) {
+        out.push(line.slice(i));
+        break;
+      }
+      out.push(line.slice(i, comma));
+      i = comma + 1;
+    }
   }
-  const comma = line.indexOf(",");
-  if (comma === -1) return line;
-  return line.slice(0, comma);
+  return out;
 }

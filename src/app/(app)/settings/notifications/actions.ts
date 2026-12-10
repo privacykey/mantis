@@ -17,6 +17,7 @@ import {
   type DestinationInput,
 } from "@/lib/notify/destinations";
 import { openSecret } from "@/lib/secret-box";
+import { hasControlChars } from "@/lib/validators";
 
 export type GlobalDestState = {
   error?: string;
@@ -74,6 +75,12 @@ export async function saveGlobalDestinationsAction(
       formData.get(`destinations[${idx}][target]`) ?? "",
     ).trim();
     if (!target) continue; // blank row = removed
+    if (inputs.length >= 50) {
+      return { error: "use at most 50 destinations" };
+    }
+    if (hasControlChars(target)) {
+      return { error: `destination ${idx + 1}: target must not contain control characters` };
+    }
     if (!(VALID_CHANNELS as string[]).includes(channelRaw)) {
       return { error: `destination ${idx + 1}: invalid channel` };
     }

@@ -13,9 +13,46 @@ const HEADER_CLIENT_SECRET = "CF-Access-Client-Secret";
  * on disk in ~/.cloudflared/, but we cache in memory to avoid the ~50ms
  * subprocess spawn cost on each API call within one CLI invocation.
  */
-const jwtCache = new Map<string, string>();
+const jwtCache = new Map<string, { token: string; expMs: number | null }>();
 
 export class CloudflareAuthError extends Error {}
+
+function assertHttpAppUrl(appUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(appUrl);
+  } catch {
+    throw new CloudflareAuthError(`Invalid Cloudflare Access app URL: ${appUrl}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new CloudflareAuthError(`Cloudflare Access app URL must use http(s): ${appUrl}`);
+  }
+  return parsed.toString();
+}
+
+function parseJwtExpMs(token: string): number | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as {
+      exp?: unknown;
+    };
+    return typeof payload.exp === "number" && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function invalidateCloudflareJwt(appUrl: string): void {
+  jwtCache.delete(appUrl);
+  try {
+    jwtCache.delete(assertHttpAppUrl(appUrl));
+  } catch {
+    // ignore invalid URLs during cache eviction
+  }
+}
 
 export function cloudflaredInstalled(): boolean {
   const r = spawnSync("cloudflared", ["--version"], { encoding: "utf8" });
@@ -32,8 +69,13 @@ export function cloudflaredInstalled(): boolean {
  *   "Unable to find token for provided application."
  */
 export function fetchCloudflareJwt(appUrl: string): string {
-  const cached = jwtCache.get(appUrl);
-  if (cached) return cached;
+  const normalizedUrl = assertHttpAppUrl(appUrl);
+  const cached = jwtCache.get(normalizedUrl);
+  // Refresh 30s before expiry so long-running watch/tail commands don't stall on a stale JWT.
+  if (cached && (cached.expMs === null || Date.now() < cached.expMs - 30_000)) {
+    return cached.token;
+  }
+  jwtCache.delete(normalizedUrl);
 
   if (!cloudflaredInstalled()) {
     throw new CloudflareAuthError(
@@ -43,7 +85,7 @@ export function fetchCloudflareJwt(appUrl: string): string {
 
   const r = spawnSync(
     "cloudflared",
-    ["access", "token", "--app", appUrl],
+    ["access", "token", "--app", normalizedUrl],
     { encoding: "utf8" },
   );
 
@@ -62,7 +104,7 @@ export function fetchCloudflareJwt(appUrl: string): string {
       `cloudflared returned no token. Run \`mantis cloudflare login\` to authenticate.`,
     );
   }
-  jwtCache.set(appUrl, token);
+  jwtCache.set(normalizedUrl, { token, expMs: parseJwtExpMs(token) });
   return token;
 }
 
@@ -72,12 +114,13 @@ export function fetchCloudflareJwt(appUrl: string): string {
  * user has completed login and cloudflared has cached the resulting token.
  */
 export function cloudflareInteractiveLogin(appUrl: string): void {
+  const normalizedUrl = assertHttpAppUrl(appUrl);
   if (!cloudflaredInstalled()) {
     throw new CloudflareAuthError(
       "`cloudflared` binary not found. Install it first.",
     );
   }
-  const r = spawnSync("cloudflared", ["access", "login", appUrl], {
+  const r = spawnSync("cloudflared", ["access", "login", normalizedUrl], {
     stdio: "inherit",
   });
   if (r.status !== 0) {
@@ -85,15 +128,16 @@ export function cloudflareInteractiveLogin(appUrl: string): void {
       "cloudflared access login failed or was cancelled.",
     );
   }
-  jwtCache.delete(appUrl);
+  jwtCache.delete(normalizedUrl);
 }
 
 export function cloudflareInteractiveLogout(appUrl: string): void {
+  const normalizedUrl = assertHttpAppUrl(appUrl);
   if (!cloudflaredInstalled()) return;
-  spawnSync("cloudflared", ["access", "logout", "--app", appUrl], {
+  spawnSync("cloudflared", ["access", "logout", "--app", normalizedUrl], {
     stdio: "ignore",
   });
-  jwtCache.delete(appUrl);
+  jwtCache.delete(normalizedUrl);
 }
 
 /**

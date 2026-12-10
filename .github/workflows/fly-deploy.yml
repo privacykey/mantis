@@ -86,6 +86,8 @@ jobs:
             echo "::error::fly.toml sets TRUST_PROXY_HEADERS without TRUSTED_IP_HEADER — copy the [env] block from deploy/fly.toml.example"; exit 1; }
 
       - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        with:
+          version: "0.5.31"
 
       - name: deploy
         run: flyctl deploy --app "$FLY_APP" --config fly.toml --remote-only

@@ -68,7 +68,20 @@ body=""; url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -d) body="$2"; shift 2 ;;
-    -w|-H|-X|-m) shift 2 ;;
+    -H)
+      case "$2" in
+        Authorization:*|authorization:*)
+          echo "FORBIDDEN_AUTH_IN_ARGV" >&2
+          exit 99
+          ;;
+      esac
+      shift 2
+      ;;
+    -K)
+      [ -r "$2" ] || { echo "MISSING_CURL_CFG" >&2; exit 98; }
+      shift 2
+      ;;
+    -w|-X|-m) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -519,5 +532,45 @@ describe.skipIf(!hasJq || !hasZsh)("deploy/kandji/mantis-terminal-canary.zsh", S
       expect(r.verified).toBe(false);
       expect(r.zprofile).toContain("BEGIN MANTIS TERMINAL CANARY");
     }
+  });
+
+  it("exits 3 instead of truncating zprofile when MARK_END is missing", () => {
+    const dir = stubDir({});
+    const state = join(dir, "state");
+    const zprofile = join(dir, "zprofile");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "trigger-url"), `${URL_OLD}\n`);
+    writeFileSync(join(state, "enroll-verified"), "verified\n");
+    const original = "# existing config\n# BEGIN MANTIS TERMINAL CANARY (managed — do not edit)\nexport PATH=$PATH:/usr/local/bin\n";
+    writeFileSync(zprofile, original);
+
+    let script = readFileSync(
+      join(PROJECT_ROOT, "deploy/kandji/mantis-terminal-canary.zsh"),
+      "utf8",
+    );
+    script = script
+      .replace(/if \[\[ \$EUID -ne 0 \]\]; then\n.*\n.*\nfi\n/, "")
+      .replace('STATE_DIR="/Library/Application Support/Mantis"', `STATE_DIR="${state}"`)
+      .replace('ZPROFILE="/etc/zprofile"', `ZPROFILE="${zprofile}"`)
+      .replace('MANTIS_ENROLL_KEY="mantis_live_REPLACE_ME"', 'MANTIS_ENROLL_KEY="mantis_test_enroll_key"');
+    writeFileSync(join(dir, "canary.zsh"), script);
+    for (const [name, body] of [
+      ["ioreg", `echo '    "IOPlatformSerialNumber" = "${SERIAL}"'`],
+      ["scutil", 'echo "Test Mac"'],
+      ["install", 'for last; do :; done; mkdir -p "$last"'],
+      ["chown", "exit 0"],
+    ] as const) {
+      writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(dir, "bin", name), 0o755);
+    }
+
+    const res = spawnSync("zsh", [join(dir, "canary.zsh")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { NODE_ENV: "test", PATH: `${join(dir, "bin")}:${process.env.PATH}`, STUB_DIR: dir },
+    });
+    expect(res.status).toBe(3);
+    expect(res.stderr).toContain("unmatched managed block markers");
+    expect(readFileSync(zprofile, "utf8")).toBe(original);
   });
 });
