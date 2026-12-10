@@ -1434,9 +1434,14 @@ function shUrl(url: string): string {
 
 /** Escape a URL for placement inside systemd `ExecStart=/bin/sh -c '... "..." ...'`. */
 function systemdShUrl(url: string): string {
-  return shUrl(url)
-    .replace(/'/g, "%27")
-    .replace(/%/g, "%%");
+  // Single-pass escaping: systemd expands `%` specifiers before `/bin/sh -c`
+  // sees the command, so literal `%` becomes `%%` and percent-encoded shell
+  // delimiters are emitted already doubled (`%%XX`) without chaining `.replace`.
+  return url.replace(/[%'\\"$`]/g, (ch) =>
+    ch === "%"
+      ? "%%"
+      : "%%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"),
+  );
 }
 
 /** Escape a URL for placement inside PowerShell `-Command "... -Uri '...' ..."`. */
