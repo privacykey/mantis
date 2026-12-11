@@ -304,22 +304,29 @@ describe("trailing-slash redirect for non-trigger paths", () => {
     expect(allStaticHeaders.some((h) => h.key === "X-Frame-Options")).toBe(false);
     expect(allStaticHeaders.some((h) => h.key === "Content-Security-Policy")).toBe(false);
 
-    // Dashboard routes get X-Frame-Options: DENY from proxy, while both default
-    // /c/* and custom MANTIS_PUBLIC_PATH trigger routes stay embeddable.
+    // Dashboard routes get X-Frame-Options: DENY (and CSP in prod) from proxy,
+    // while both default /c/* and custom MANTIS_PUBLIC_PATH trigger routes stay embeddable.
     const prevPath = process.env.MANTIS_PUBLIC_PATH;
     process.env.MANTIS_PUBLIC_PATH = "/hooks";
+    vi.stubEnv("NODE_ENV", "production");
     try {
       const dashRes = proxy(new NextRequest("https://dash.example/keys"));
       expect(dashRes.headers.get("x-frame-options")).toBe("DENY");
+      expect(dashRes.headers.get("content-security-policy")).toContain(
+        "frame-ancestors 'none'",
+      );
       const customTriggerRes = proxy(
         new NextRequest("https://dash.example/hooks/abc123"),
       );
       expect(customTriggerRes.headers.get("x-frame-options")).toBeNull();
+      expect(customTriggerRes.headers.get("content-security-policy")).toBeNull();
       const defaultTriggerRes = proxy(
         new NextRequest("https://dash.example/c/abc123"),
       );
       expect(defaultTriggerRes.headers.get("x-frame-options")).toBeNull();
+      expect(defaultTriggerRes.headers.get("content-security-policy")).toBeNull();
     } finally {
+      vi.unstubAllEnvs();
       if (prevPath === undefined) delete process.env.MANTIS_PUBLIC_PATH;
       else process.env.MANTIS_PUBLIC_PATH = prevPath;
     }

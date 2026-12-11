@@ -9,6 +9,14 @@ const DEFAULT_COOLDOWN_SECONDS = 900;
 const DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10;
 const RUN_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const INTERFACE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$/;
+const SAFE_HOSTNAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/;
+const warnedConfigIssues = new Set();
+
+function warnConfigOnce(key, message) {
+  if (warnedConfigIssues.has(key)) return;
+  warnedConfigIssues.add(key);
+  console.error("config warning:", message);
+}
 
 // Bounds for one log watcher in one poll. A watched log is filled by whatever
 // the host's syslog receiver accepts from the LAN, so how much it grows
@@ -47,7 +55,10 @@ export async function main(argv = process.argv.slice(2)) {
 
   do {
     try {
-      await tick(config, state, { cooldownMs, dryRun, deliveryTimeoutMs });
+      const result = await tick(config, state, { cooldownMs, dryRun, deliveryTimeoutMs });
+      if (once && !result.ok) {
+        process.exitCode = 1;
+      }
     } catch (err) {
       console.error("tick failed", err instanceof Error ? err.message : String(err));
       if (once) throw err;
@@ -66,7 +77,17 @@ if (import.meta.main) {
 }
 
 export async function tick(config, state, opts) {
-  const neighbors = opts.neighbors ?? await getNeighbors();
+  let ok = true;
+  let neighbors = opts.neighbors;
+  if (!neighbors) {
+    try {
+      neighbors = await getNeighbors();
+    } catch (err) {
+      ok = false;
+      console.error("neighbor lookup failed", err instanceof Error ? err.message : String(err));
+      neighbors = emptyNeighbors();
+    }
+  }
   const now = new Date();
   for (const device of config.devices ?? []) {
     try {
@@ -75,7 +96,7 @@ export async function tick(config, state, opts) {
       if (!present) continue;
       if (isAllowedNow(device.allowed, now)) continue;
       const { mantis_url: _omitted, ...safeDevice } = device;
-      await fireWithCooldown({
+      const fired = await fireWithCooldown({
         key: `device:${device.name}:unexpected-online`,
         state,
         cooldownMs: opts.cooldownMs,
@@ -90,18 +111,23 @@ export async function tick(config, state, opts) {
         networkInterface,
         payload: { device: safeDevice, present, at: now.toISOString() },
       });
+      if (!fired) ok = false;
     } catch (err) {
+      ok = false;
       console.error("device check failed", device?.name ?? "-", err instanceof Error ? err.message : String(err));
     }
   }
 
   for (const watcher of config.log_watchers ?? []) {
     try {
-      await scanLogWatcher(watcher, state, opts);
+      const watcherOk = await scanLogWatcher(watcher, state, opts);
+      if (watcherOk === false) ok = false;
     } catch (err) {
+      ok = false;
       console.error("log watcher failed", watcher?.name ?? "-", err instanceof Error ? err.message : String(err));
     }
   }
+  return { ok };
 }
 
 async function getNeighbors() {
@@ -182,10 +208,18 @@ function addNeighbor(neighbors, entry) {
   if (entry.mac) neighbors.byMac.set(entry.mac, entry);
 }
 
+function isValidPingTarget(target) {
+  return typeof target === "string" && (isIP(target) !== 0 || SAFE_HOSTNAME_RE.test(target));
+}
+
 async function ping(ip, networkInterface) {
-  if (typeof ip !== "string" || isIP(ip) === 0) return false;
+  if (!isValidPingTarget(ip)) {
+    warnConfigOnce(`ping-ip:${String(ip)}`, `ignoring invalid ping target "${String(ip)}"`);
+    return false;
+  }
   if (networkInterface !== undefined && networkInterface !== null && networkInterface !== "") {
     if (typeof networkInterface !== "string" || !INTERFACE_NAME_RE.test(networkInterface)) {
+      warnConfigOnce(`ping-if:${String(networkInterface)}`, `ignoring invalid network interface "${String(networkInterface)}"`);
       return false;
     }
   }
@@ -235,7 +269,7 @@ export async function scanLogWatcher(watcher, state, opts) {
     re = new RegExp(watcher.pattern, "i");
   } catch (err) {
     console.error("invalid log watcher pattern", watcher.name, err instanceof Error ? err.message : String(err));
-    return;
+    return false;
   }
   // While this watcher is in its cooldown a match cannot alert (delivery
   // would discard it), so it is not worth an event — and must not use up the
@@ -366,7 +400,10 @@ export async function fireWithCooldown({
   networkInterface,
   payload,
 }) {
-  if (!isHttpUrl(url)) return false;
+  if (!isHttpUrl(url)) {
+    warnConfigOnce(`url:${key}:${String(url)}`, `ignoring non-HTTP(S) mantis_url for ${key}`);
+    return false;
+  }
   const targetKey = JSON.stringify([key, url]);
   const now = Date.now();
   const last = state.firedAt.get(targetKey);

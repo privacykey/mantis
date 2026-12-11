@@ -118,7 +118,11 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
   if (!DEVICE_ID_RE.test(deviceId)) {
     return new NextResponse(null, { status: 400 });
   }
-  const auth = await authenticateWalletRequest(req, passTypeId, serial);
+  // Allow disabled/expired keys to unregister so removed passes clean up
+  // their push tokens (recordWalletHit still suppresses hits on inactive keys).
+  const auth = await authenticateWalletRequest(req, passTypeId, serial, {
+    allowInactive: true,
+  });
   if (!auth.ok) return new NextResponse(null, { status: auth.status });
 
   await db

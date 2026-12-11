@@ -110,9 +110,10 @@ describe("E2E-13 chat-channel payload escaping", () => {
   it.each([
     ["Discord", sendDiscord],
     ["Teams", sendTeams],
-  ] as const)("%s shows the Referer with its masked link neutralized", async (_name, send) => {
+  ] as const)("%s shows the Referer with its masked link and bare URL neutralized", async (_name, send) => {
     const body = await capture(send);
     expect(body).not.toContain("[r](s)");
-    expect(body).toContain("clone.attacker.test/REF");
+    expect(body).not.toContain("https://clone.attacker.test");
+    expect(body).toContain("hxxps://clone.attacker.test/REF");
   });
 });

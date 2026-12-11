@@ -93,11 +93,29 @@ export async function readConfig(): Promise<StoredConfig | null> {
   }
 }
 
+const FORBIDDEN_PROFILE_NAMES = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+function assertSafeProfileName(name: string): void {
+  if (!name || FORBIDDEN_PROFILE_NAMES.has(name)) {
+    throw new AuthError(`invalid profile name: '${name}'`);
+  }
+}
+
 function lookupProfile(
   stored: StoredConfig | null | undefined,
   name: string,
 ): ProfileEntry | undefined {
-  if (!stored || !Object.hasOwn(stored.profiles, name)) return undefined;
+  if (
+    !stored ||
+    FORBIDDEN_PROFILE_NAMES.has(name) ||
+    !Object.hasOwn(stored.profiles, name)
+  ) {
+    return undefined;
+  }
   return stored.profiles[name];
 }
 
@@ -360,6 +378,7 @@ export async function setProfile(
   name: string,
   entry: ProfileEntry,
 ): Promise<void> {
+  assertSafeProfileName(name);
   const stored = (await readConfig()) ?? {
     currentProfile: name,
     profiles: {},
@@ -375,6 +394,7 @@ export async function patchProfile(
   name: string,
   patch: Partial<ProfileEntry>,
 ): Promise<ProfileEntry> {
+  assertSafeProfileName(name);
   const stored = await readConfig();
   const existing = lookupProfile(stored, name);
   if (!stored || !existing) {

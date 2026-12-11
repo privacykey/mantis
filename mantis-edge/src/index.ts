@@ -10,21 +10,48 @@ import {
 import { CHANNELS, RESPONSE_KINDS, type Env, type Payload } from "./types";
 
 const PATH_RE = /^\/c\/([A-Za-z0-9_-]+)$/;
-const MAX_BLOB_CHARS = 8192;
+const MAX_BLOB_CHARS = 16_384;
 const TEXT_DECODER = new TextDecoder();
 
 let cachedKey: { raw: string; key: Promise<CryptoKey> } | null = null;
+let lastBadKeyLogged: string | undefined;
+
+function normalizeKeyB64(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
 
 function getUnsealKey(rawKey: string | undefined): Promise<CryptoKey> | null {
-  if (!rawKey) return null;
+  if (!rawKey) {
+    if (lastBadKeyLogged !== "") {
+      lastBadKeyLogged = "";
+      console.error("mantis-edge MANTIS_EDGE_KEY is not configured");
+    }
+    return null;
+  }
   if (cachedKey && cachedKey.raw === rawKey) return cachedKey.key;
   let keyBytes: Uint8Array;
   try {
-    keyBytes = b64urlDecode(rawKey);
+    keyBytes = b64urlDecode(normalizeKeyB64(rawKey));
   } catch {
+    if (lastBadKeyLogged !== rawKey) {
+      lastBadKeyLogged = rawKey;
+      console.error("mantis-edge MANTIS_EDGE_KEY is not valid base64/base64url");
+    }
     return null;
   }
-  if (keyBytes.length !== 32) return null;
+  if (keyBytes.length !== 32) {
+    if (lastBadKeyLogged !== rawKey) {
+      lastBadKeyLogged = rawKey;
+      console.error(
+        `mantis-edge MANTIS_EDGE_KEY must decode to 32 bytes (got ${keyBytes.length})`,
+      );
+    }
+    return null;
+  }
   const promise = importUnsealKey(keyBytes);
   cachedKey = { raw: rawKey, key: promise };
   return promise;

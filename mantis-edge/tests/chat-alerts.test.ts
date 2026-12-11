@@ -247,11 +247,12 @@ describe("edge chat alerts stay inside the platform length limits", () => {
     expect(discordText).not.toContain("https://phish.example");
     expect(discordText).not.toContain("http://evil.test");
     expect(discordText).not.toContain("https://attacker.example");
-    expect(discordText).toContain("https:\u200B//phish.example");
+    expect(discordText).toContain("hxxps://phish.example");
+    expect(discordText).toContain("hxxp://evil.test");
 
     const teams = JSON.parse(await fire("teams", headers, "test")) as TeamsBody;
     const teamsText = JSON.stringify(teams.attachments[0]!.content.body[2]!.facts);
     expect(teamsText).not.toContain("https://phish.example");
-    expect(teamsText).toContain("https:\u200B//phish.example");
+    expect(teamsText).toContain("hxxps://phish.example");
   });
 });

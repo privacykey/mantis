@@ -11,11 +11,11 @@ import { consumeRateLimit } from "@/lib/rate-limit";
  *   MANTIS_SESSION_RETENTION_DAYS      — terminated sessions only
  * Unset = retain forever.
  *
- * Two drivers, both roughly hourly: the notify worker loop calls
- * runRetentionSweep() directly, and — for deployments where that worker is off
- * (Vercel, RUN_NOTIFY_WORKER=0) — each authorised /api/cron/notifications call
- * goes through runRetentionSweepIfDue(). With the worker off and no cron
- * scheduled, nothing is ever deleted (instrumentation.ts warns at boot).
+ * Two drivers, both roughly hourly and coordinated via runRetentionSweepIfDue():
+ * the notify worker loop and — for deployments where that worker is off
+ * (Vercel, RUN_NOTIFY_WORKER=0) — each authorised /api/cron/notifications call.
+ * With the worker off and no cron scheduled, nothing is ever deleted
+ * (instrumentation.ts warns at boot).
  *
  * The rate_limits sweep below is the exception: it always runs and is not
  * env-gated. That table is internal operational state (one row per limiter
@@ -82,12 +82,12 @@ function retentionConfig(): {
 }
 
 const DELETE_BATCH_SIZE = 5_000;
-const SWEEP_BUDGET_MS = 20_000;
+const CATEGORY_BUDGET_MS = 10_000;
 
 async function deleteInBatches(
-  deadlineMs: number,
   runBatch: () => Promise<number>,
 ): Promise<number> {
+  const deadlineMs = Date.now() + CATEGORY_BUDGET_MS;
   let total = 0;
   while (true) {
     const deleted = await runBatch();
@@ -106,7 +106,6 @@ export async function runRetentionSweep(): Promise<{
   rateLimitsDeleted: number;
 }> {
   const cfg = retentionConfig();
-  const deadlineMs = Date.now() + SWEEP_BUDGET_MS;
   let hitsDeleted = 0;
   let notificationsDeleted = 0;
   let auditEventsDeleted = 0;
@@ -114,7 +113,7 @@ export async function runRetentionSweep(): Promise<{
   let rateLimitsDeleted = 0;
 
   if (cfg.hitDays !== null) {
-    hitsDeleted = await deleteInBatches(deadlineMs, async () => {
+    hitsDeleted = await deleteInBatches(async () => {
       const res = await db.execute<{ count: string }>(sql`
         WITH deleted AS (
           DELETE FROM hits
@@ -132,7 +131,7 @@ export async function runRetentionSweep(): Promise<{
   }
 
   if (cfg.notificationDays !== null) {
-    notificationsDeleted = await deleteInBatches(deadlineMs, async () => {
+    notificationsDeleted = await deleteInBatches(async () => {
       const res = await db.execute<{ count: string }>(sql`
         WITH deleted AS (
           DELETE FROM notifications
@@ -155,7 +154,7 @@ export async function runRetentionSweep(): Promise<{
   // SET + DELETE must share one transaction so the `local` setting
   // survives to the DELETE.
   if (cfg.auditDays !== null) {
-    auditEventsDeleted = await deleteInBatches(deadlineMs, async () =>
+    auditEventsDeleted = await deleteInBatches(async () =>
       db.transaction(async (tx) => {
         await tx.execute(
           sql`SELECT set_config('mantis.allow_audit_purge', '1', true)`,
@@ -177,17 +176,18 @@ export async function runRetentionSweep(): Promise<{
     );
   }
 
-  // Only purges terminated rows (revoked OR past expires_at). Active
-  // sessions stay; the cookie's expires_at is the actual lifetime gate.
+  // Only purges terminated rows (revoked OR past expires_at). Split into two
+  // sargable predicates so Postgres can use sessions_revoked_at_idx and
+  // sessions_active_idx directly without an OR/COALESCE table scan.
   if (cfg.sessionDays !== null) {
-    sessionsDeleted = await deleteInBatches(deadlineMs, async () => {
+    const revokedDeleted = await deleteInBatches(async () => {
       const res = await db.execute<{ count: string }>(sql`
         WITH deleted AS (
           DELETE FROM sessions
           WHERE ctid IN (
             SELECT ctid FROM sessions
-            WHERE (revoked_at IS NOT NULL OR expires_at < now())
-              AND COALESCE(revoked_at, expires_at) < now() - (${cfg.sessionDays}::int * interval '1 day')
+            WHERE revoked_at IS NOT NULL
+              AND revoked_at < now() - (${cfg.sessionDays}::int * interval '1 day')
             LIMIT ${DELETE_BATCH_SIZE}
           )
           RETURNING 1
@@ -196,13 +196,30 @@ export async function runRetentionSweep(): Promise<{
       `);
       return Number(res[0]?.count ?? 0);
     });
+    const expiredDeleted = await deleteInBatches(async () => {
+      const res = await db.execute<{ count: string }>(sql`
+        WITH deleted AS (
+          DELETE FROM sessions
+          WHERE ctid IN (
+            SELECT ctid FROM sessions
+            WHERE revoked_at IS NULL
+              AND expires_at < now() - (${cfg.sessionDays}::int * interval '1 day')
+            LIMIT ${DELETE_BATCH_SIZE}
+          )
+          RETURNING 1
+        )
+        SELECT count(*) AS count FROM deleted
+      `);
+      return Number(res[0]?.count ?? 0);
+    });
+    sessionsDeleted = revokedDeleted + expiredDeleted;
   }
 
   // Always-on, unlike the env-gated categories above: drop rate_limits rows
   // whose window elapsed long ago. A plain DELETE is idempotent and safe to
   // run concurrently — overlapping sweeps just delete intersecting row sets.
   {
-    rateLimitsDeleted = await deleteInBatches(deadlineMs, async () => {
+    rateLimitsDeleted = await deleteInBatches(async () => {
       const res = await db.execute<{ count: string }>(sql`
         WITH deleted AS (
           DELETE FROM rate_limits

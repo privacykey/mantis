@@ -91,7 +91,6 @@ export const sessions = pgTable(
     index("sessions_active_idx")
       .on(t.expiresAt)
       .where(sql`revoked_at IS NULL`),
-    index("sessions_expires_at_idx").on(t.expiresAt),
     index("sessions_revoked_at_idx")
       .on(t.revokedAt)
       .where(sql`revoked_at IS NOT NULL`),

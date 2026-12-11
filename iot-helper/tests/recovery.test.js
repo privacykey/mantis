@@ -205,10 +205,12 @@ describe("neighbor presence", () => {
     assert.equal(await isDevicePresent({ ip: "192.168.1.50", interface: "en1" }, arp), false);
   });
 
-  it("isolates invalid watcher regex and rejects non-HTTP URLs and invalid ping targets", async () => {
+  it("isolates invalid watcher regex, warns on bad config, and reports non-ok tick result", async () => {
     const goodLog = join(dir, "good.log");
     await writeFile(goodLog, "");
     const urls = [];
+    const warnings = [];
+    console.error = (...args) => warnings.push(args.join(" "));
     globalThis.fetch = async (url) => { urls.push(url); return new Response(null, { status: 204 }); };
 
     const config = {
@@ -223,9 +225,13 @@ describe("neighbor presence", () => {
     };
     const neighbors = parseIpNeighText("192.168.1.99 dev br0 lladdr aa:bb:cc:dd:ee:99 REACHABLE");
     const state = createState();
-    await tick(config, state, { ...opts, neighbors });
+    const first = await tick(config, state, { ...opts, neighbors });
+    assert.equal(first.ok, false);
     await appendFile(goodLog, "alert triggered\n");
-    await tick(config, state, { ...opts, neighbors });
+    const second = await tick(config, state, { ...opts, neighbors });
+    assert.equal(second.ok, false);
     assert.deepEqual(urls, ["https://mantis.example/c/good"]);
+    assert.ok(warnings.some((w) => w.includes("invalid ping target")));
+    assert.ok(warnings.some((w) => w.includes("non-HTTP(S) mantis_url")));
   });
 });

@@ -20,11 +20,13 @@ export function escapeMarkdown(s: string): string {
 }
 
 /**
- * Neutralize bare http(s):// auto-links in chat platforms that linkify plain
- * text even when markdown metacharacters are escaped.
+ * Visibly defang bare http(s):// URLs so chat platforms don't auto-link
+ * attacker-controlled values while keeping pasted text obvious to responders.
  */
 export function defangUrls(s: string): string {
-  return s.replace(/(https?):\/\//gi, "$1:\u200B//");
+  return s.replace(/(https?):\/\//gi, (_, scheme: string) =>
+    scheme.toLowerCase() === "https" ? "hxxps://" : "hxxp://",
+  );
 }
 
 /**

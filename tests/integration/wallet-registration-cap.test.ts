@@ -10,11 +10,14 @@ vi.mock("@/lib/log", () => ({
   log: { info() {}, warn() {}, error() {}, debug() {}, fatal() {}, trace() {} },
 }));
 
-import { POST as registerDevice } from "@/app/api/wallet/v1/devices/[deviceId]/registrations/[passTypeId]/[serial]/route";
+import {
+  DELETE as unregisterDevice,
+  POST as registerDevice,
+} from "@/app/api/wallet/v1/devices/[deviceId]/registrations/[passTypeId]/[serial]/route";
 import { NextRequest } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
-import { walletConfig, walletRegistrations } from "@/db/schema";
+import { keys, walletConfig, walletRegistrations } from "@/db/schema";
 import { deriveAuthToken } from "@/lib/installers/apple-wallet";
 import { invalidateWalletCache } from "@/lib/installers/wallet-store";
 import { seedApiKey, seedCanaryKey, ctxParams } from "./_harness";
@@ -104,6 +107,41 @@ describe("E2E-02 wallet registration cap", () => {
       ctxParams({ deviceId: "dev-x", passTypeId: PASS_TYPE, serial: SERIAL }),
     );
     expect(bad.status).toBe(401);
+    expect((await regCount(keyId)).length).toBe(0);
+  });
+
+  it("blocks new registration on a disabled key (401) while still allowing DELETE unregister", async () => {
+    const { keyId, token } = await seedWallet();
+    const first = await registerDevice(
+      regReq("dev-active", token, "d".repeat(64)),
+      ctxParams({ deviceId: "dev-active", passTypeId: PASS_TYPE, serial: SERIAL }),
+    );
+    expect(first.status).toBe(201);
+    expect((await regCount(keyId)).length).toBe(1);
+
+    await db.update(keys).set({ disabledAt: new Date() }).where(eq(keys.id, keyId));
+
+    const blocked = await registerDevice(
+      regReq("dev-new", token, "e".repeat(64)),
+      ctxParams({ deviceId: "dev-new", passTypeId: PASS_TYPE, serial: SERIAL }),
+    );
+    expect(blocked.status).toBe(401);
+    expect((await regCount(keyId)).length).toBe(1);
+
+    const delReq = new NextRequest(
+      new URL(
+        `http://localhost:3000/api/wallet/v1/devices/dev-active/registrations/${PASS_TYPE}/${SERIAL}`,
+      ),
+      {
+        method: "DELETE",
+        headers: new Headers({ authorization: `ApplePass ${token}` }),
+      },
+    );
+    const removed = await unregisterDevice(
+      delReq,
+      ctxParams({ deviceId: "dev-active", passTypeId: PASS_TYPE, serial: SERIAL }),
+    );
+    expect(removed.status).toBe(200);
     expect((await regCount(keyId)).length).toBe(0);
   });
 });

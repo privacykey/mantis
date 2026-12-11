@@ -19,21 +19,37 @@ export function DestinationsEditor({ keyId, initial }: { keyId: string; initial:
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<Row[]>(initial);
   const [dirty, setDirty] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const dirtyRef = useRef(false);
   const nextRowId = useRef(0);
   const [state, formAction] = useActionState<DestinationsActionState, FormData>(
     setDestinationsAction,
     {},
   );
+  const markDirty = () => {
+    dirtyRef.current = true;
+    setDirty(true);
+    setShowFeedback(false);
+  };
   useEffect(() => {
-    if (state.saved || state.error) setDirty(false);
+    if (state.saved) {
+      dirtyRef.current = false;
+      setDirty(false);
+      setShowFeedback(true);
+    } else if (state.error) {
+      // Keep dirty=true so a failed save never overwrites the user's edits.
+      setShowFeedback(true);
+    }
   }, [state]);
   useEffect(() => {
-    if (!dirty) setRows(initial);
-  }, [initial, dirty]);
+    if (!dirtyRef.current) setRows(initial);
+  }, [initial]);
 
   const startEditing = () => {
     setRows(initial);
+    dirtyRef.current = false;
     setDirty(false);
+    setShowFeedback(false);
     setEditing(true);
   };
 
@@ -57,7 +73,7 @@ export function DestinationsEditor({ keyId, initial }: { keyId: string; initial:
               name={`channel_${index}`}
               value={row.channel}
               onChange={(e) => {
-                setDirty(true);
+                markDirty();
                 setRows((current) => current.map((item) => item.id === row.id ? { ...item, channel: e.target.value } : item));
               }}
               className="block mt-1 bg-neutral-900 border border-neutral-800 rounded px-2 py-1.5 text-neutral-100"
@@ -72,22 +88,22 @@ export function DestinationsEditor({ keyId, initial }: { keyId: string; initial:
               required
               value={row.target}
               onChange={(e) => {
-                setDirty(true);
+                markDirty();
                 setRows((current) => current.map((item) => item.id === row.id ? { ...item, target: e.target.value } : item));
               }}
               className="block mt-1 w-full bg-neutral-900 border border-neutral-800 rounded px-2 py-1.5 text-neutral-100"
             />
           </label>
-          <button type="button" onClick={() => { setDirty(true); setRows((current) => current.filter((item) => item.id !== row.id)); }} className="text-xs text-red-400 hover:underline bg-transparent border-0 p-1 cursor-pointer font-[inherit]" aria-label={`remove destination ${index + 1}`}>
+          <button type="button" onClick={() => { markDirty(); setRows((current) => current.filter((item) => item.id !== row.id)); }} className="text-xs text-red-400 hover:underline bg-transparent border-0 p-1 cursor-pointer font-[inherit]" aria-label={`remove destination ${index + 1}`}>
             remove
           </button>
         </div>
       ))}
-      <button type="button" onClick={() => { setDirty(true); setRows((current) => [...current, { id: `new-${++nextRowId.current}`, channel: "webhook", target: "" }]); }} disabled={rows.length >= 50} className="block text-xs text-blue-400 hover:underline bg-transparent border-0 p-0 cursor-pointer font-[inherit] disabled:opacity-50">
+      <button type="button" onClick={() => { markDirty(); setRows((current) => [...current, { id: `new-${++nextRowId.current}`, channel: "webhook", target: "" }]); }} disabled={rows.length >= 50} className="block text-xs text-blue-400 hover:underline bg-transparent border-0 p-0 cursor-pointer font-[inherit] disabled:opacity-50">
         + add destination
       </button>
-      {state.error && !dirty && <p role="alert" className="text-xs text-red-400">{state.error}</p>}
-      {state.saved && !dirty && <p role="status" className="text-xs text-emerald-400">Destinations saved. New destinations were tested; check their activation status above.</p>}
+      {state.error && showFeedback && <p role="alert" className="text-xs text-red-400">{state.error}</p>}
+      {state.saved && showFeedback && !dirty && <p role="status" className="text-xs text-emerald-400">Destinations saved. New destinations were tested; check their activation status above.</p>}
       <div className="flex gap-3 items-center">
         <SaveButton />
         <button type="button" onClick={() => setEditing(false)} className="text-xs text-neutral-400 hover:text-neutral-100 bg-transparent border-0 p-0 cursor-pointer font-[inherit]">cancel</button>

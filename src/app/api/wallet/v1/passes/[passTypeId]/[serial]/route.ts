@@ -29,6 +29,8 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   const auth = await authenticateWalletRequest(req, passTypeId, serial);
   if (!auth.ok) return new NextResponse(null, { status: auth.status });
 
+  // Rate-limit before hit recording and signing so a burst of pass-refresh
+  // requests cannot amplify PKCS#7 signing CPU or flood the hits table.
   const ip = extractIp(req);
   const rl = rateLimit(
     `wallet-pass:${auth.key.id}:${ip ?? "anon"}`,

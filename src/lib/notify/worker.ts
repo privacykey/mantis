@@ -10,7 +10,6 @@ import { loadSendContext, send } from "./senders";
 const IDLE_POLL_MS = 5_000;
 const ACTIVE_POLL_MS = 200;
 const BATCH_SIZE = 10;
-const RETENTION_INTERVAL_MS = 60 * 60_000; // hourly
 const LEASE_SECONDS = 60;
 
 // Backoff schedule: minutes from the first attempt failure.
@@ -30,7 +29,6 @@ export function startNotifyWorker(
   workerStarted = true;
 
   let stopped = false;
-  let lastRetentionAt = 0;
   log.info("notify worker starting");
 
   void (async () => {
@@ -39,14 +37,13 @@ export function startNotifyWorker(
         const processed = await processBatch(BATCH_SIZE);
 
         // Hourly retention sweep, piggy-backed on the worker loop so we don't
-        // need a separate cron. Coordinates across replicas via rate_limits.
-        if (Date.now() - lastRetentionAt >= RETENTION_INTERVAL_MS) {
-          lastRetentionAt = Date.now();
-          try {
-            await runRetentionSweepIfDue();
-          } catch (err) {
-            log.error({ err }, "retention sweep failed");
-          }
+        // need a separate cron. runRetentionSweepIfDue() maintains an in-process
+        // fast-path timestamp synced to the shared DB slot, so calling it each
+        // iteration costs zero DB queries until the slot expires.
+        try {
+          await runRetentionSweepIfDue();
+        } catch (err) {
+          log.error({ err }, "retention sweep failed");
         }
 
         await sleep(processed === 0 ? IDLE_POLL_MS : ACTIVE_POLL_MS);

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import {
   getCurrentProfileName,
   getProfile,
@@ -55,12 +55,19 @@ export function normalizeWorker(url: string): string {
   return url.replace(/\/$/, "");
 }
 
+const MAX_EDGE_BLOB_CHARS = 16_384;
+
 export function decodeKey(keyStr: string): Uint8Array {
+  const normalized = keyStr
+    .trim()
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
   let raw: Uint8Array;
   try {
-    raw = b64urlDecode(keyStr);
+    raw = b64urlDecode(normalized);
   } catch {
-    fail("key is not valid base64url");
+    fail("key is not valid base64/base64url");
   }
   if (raw.length !== 32) {
     fail(`key must decode to 32 bytes, got ${raw.length}`);
@@ -216,27 +223,33 @@ export async function deployCmd(opts: {
 
   // Prefer invoking wrangler's JS entrypoint directly via Node (shell: false on
   // every OS, including Windows) so forwarded args can never be re-parsed by
-  // cmd.exe. Fall back to Node's bundled npx-cli.js on Windows or `npx` on POSIX.
+  // cmd.exe. Inside a Bun-compiled standalone binary, process.execPath is the
+  // `mantis` executable itself (not Node), so use `node` on PATH instead.
+  const isNodeRuntime =
+    !("bun" in process.versions) &&
+    !/^mantis(?:\.exe)?$/i.test(basename(process.execPath));
   const localWranglerJs = [
     join(workerDir, "node_modules", "wrangler", "bin", "wrangler.js"),
     join(workerDir, "..", "node_modules", "wrangler", "bin", "wrangler.js"),
   ].find((p) => existsSync(p));
-  const winNpxCli = join(
-    dirname(process.execPath),
-    "node_modules",
-    "npm",
-    "bin",
-    "npx-cli.js",
-  );
+  const winNpxCli = isNodeRuntime
+    ? join(
+        dirname(process.execPath),
+        "node_modules",
+        "npm",
+        "bin",
+        "npx-cli.js",
+      )
+    : null;
   let cmd: string;
   let args: string[];
   if (localWranglerJs) {
-    cmd = process.execPath;
+    cmd = isNodeRuntime ? process.execPath : "node";
     args = [localWranglerJs, "deploy", ...(opts.args ?? [])];
   } else if (process.platform === "win32") {
-    if (!existsSync(winNpxCli)) {
+    if (!winNpxCli || !existsSync(winNpxCli)) {
       fail(
-        `couldn't find wrangler in ${workerDir}/node_modules or Node's npx-cli.js. Run \`npm install\` in ${workerDir} and retry.`,
+        `couldn't find wrangler in ${workerDir}/node_modules. Run \`npm install\` in ${workerDir} and retry.`,
         ExitCode.Generic,
       );
     }
@@ -640,6 +653,12 @@ export async function mintCmd(opts: MintOpts): Promise<void> {
 
   const sealed = await seal(JSON.stringify(payload), keyRaw);
   const blob = b64urlEncode(sealed);
+  if (blob.length > MAX_EDGE_BLOB_CHARS) {
+    fail(
+      `sealed edge payload is too large (${blob.length} chars; max ${MAX_EDGE_BLOB_CHARS}). Reduce --response-payload or --memo.`,
+      ExitCode.Usage,
+    );
+  }
   const url = `${workerUrl}/c/${blob}`;
   const copied = opts.copy ? await copyToClipboard(url) : null;
   const testResult = opts.test
