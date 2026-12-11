@@ -17,11 +17,9 @@ let cachedKey: { raw: string; key: Promise<CryptoKey> } | null = null;
 let lastBadKeyLogged: string | undefined;
 
 function normalizeKeyB64(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  let out = raw.trim().replace(/\+/g, "-").replace(/\//g, "_");
+  while (out.endsWith("=")) out = out.slice(0, -1);
+  return out;
 }
 
 function getUnsealKey(rawKey: string | undefined): Promise<CryptoKey> | null {

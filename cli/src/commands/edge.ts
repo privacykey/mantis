@@ -58,11 +58,8 @@ export function normalizeWorker(url: string): string {
 const MAX_EDGE_BLOB_CHARS = 16_384;
 
 export function decodeKey(keyStr: string): Uint8Array {
-  const normalized = keyStr
-    .trim()
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+  let normalized = keyStr.trim().replace(/\+/g, "-").replace(/\//g, "_");
+  while (normalized.endsWith("=")) normalized = normalized.slice(0, -1);
   let raw: Uint8Array;
   try {
     raw = b64urlDecode(normalized);
