@@ -91,6 +91,10 @@ export const sessions = pgTable(
     index("sessions_active_idx")
       .on(t.expiresAt)
       .where(sql`revoked_at IS NULL`),
+    index("sessions_expires_at_idx").on(t.expiresAt),
+    index("sessions_revoked_at_idx")
+      .on(t.revokedAt)
+      .where(sql`revoked_at IS NOT NULL`),
   ],
 );
 
@@ -379,13 +383,17 @@ export type NewWalletRegistration = typeof walletRegistrations.$inferInsert;
 // Cluster-wide fixed-window rate limiter state — one row per limiter key
 // (e.g. "auth-fail:<ip>"). The window resets lazily on the next consume.
 // Shared across instances, unlike the in-memory fallback in lib/rate-limit.ts.
-export const rateLimits = pgTable("rate_limits", {
-  key: text("key").primaryKey(),
-  windowStart: timestamp("window_start", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-  count: integer("count").notNull().default(0),
-});
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    key: text("key").primaryKey(),
+    windowStart: timestamp("window_start", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    count: integer("count").notNull().default(0),
+  },
+  (t) => [index("rate_limits_window_start_idx").on(t.windowStart)],
+);
 
 export type ApiKey = typeof apiKeys.$inferSelect;
 export type Key = typeof keys.$inferSelect;

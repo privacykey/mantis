@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hitsCmd } from "../src/commands/hits.js";
+import { statusCmd } from "../src/commands/status.js";
 import { watchCmd } from "../src/commands/watch.js";
 import { ExitCode, setJsonMode } from "../src/lib/out.js";
 import { withClient } from "../src/lib/runner.js";
@@ -11,6 +12,7 @@ vi.mock("../src/lib/runner.js", () => ({
 describe.each([
   ["watch", (interval: string) => watchCmd({ interval })],
   ["hits --follow", (interval: string) => hitsCmd("last", { follow: true, interval })],
+  ["status --watch", (interval: string) => statusCmd(undefined, { watch: true, interval })],
 ] as const)("%s interval validation", (_name, run) => {
   beforeEach(() => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);

@@ -1,4 +1,5 @@
 import {
+  defangUrls,
   escapeCode,
   escapeMarkdown,
   escapeSlack,
@@ -52,6 +53,8 @@ const MEMO_BUDGET = { slackHeader: 140, discordTitle: 230, text: 300 } as const;
 // webhook body. Past this we drop the rest. Keeps a hostile client from
 // inflating webhook payloads, and matches the server's behaviour.
 const MAX_HEADER_SNAPSHOT_BYTES = 32 * 1024;
+const MAX_SINGLE_HEADER_VALUE_CHARS = 4 * 1024;
+const MAX_RAW_FIELD_CHARS = 2 * 1024;
 
 // Mirror of `SAFE_HEADER_NAMES` in src/lib/request-info.ts on the stateful
 // server. KEEP IN SYNC. Anything not in this set (and not matching the
@@ -274,6 +277,13 @@ function formatBody(ctx: FormatCtx): unknown {
   }
 }
 
+function capRawField(value: string | null): string | null {
+  if (value === null) return null;
+  return value.length > MAX_RAW_FIELD_CHARS
+    ? value.slice(0, MAX_RAW_FIELD_CHARS)
+    : value;
+}
+
 function formatRaw(ctx: FormatCtx): unknown {
   return {
     type: "mantis.hit",
@@ -286,9 +296,9 @@ function formatRaw(ctx: FormatCtx): unknown {
     hit: {
       id: crypto.randomUUID(),
       occurred_at: ctx.occurredAt,
-      ip: ctx.ip,
-      user_agent: ctx.userAgent,
-      referer: ctx.referer,
+      ip: capRawField(ctx.ip),
+      user_agent: capRawField(ctx.userAgent),
+      referer: capRawField(ctx.referer),
       ua_browser: null,
       ua_browser_version: null,
       ua_os: null,
@@ -308,7 +318,7 @@ function slackValue(raw: string, budget: number): string {
 }
 
 function markdownValue(raw: string, budget: number): string {
-  return truncateEscaped(escapeMarkdown(raw), budget, "markdown");
+  return truncateEscaped(defangUrls(escapeMarkdown(raw)), budget, "markdown");
 }
 
 function formatSlack(ctx: FormatCtx): unknown {
@@ -466,13 +476,32 @@ function formatTeams(ctx: FormatCtx): unknown {
 function snapshotHeaders(h: Headers): Record<string, string> {
   const out: Record<string, string> = {};
   let used = 0;
+  const deferred: Array<[string, string]> = [];
+
+  const append = (name: string, rawValue: string) => {
+    const value =
+      rawValue.length > MAX_SINGLE_HEADER_VALUE_CHARS
+        ? rawValue.slice(0, MAX_SINGLE_HEADER_VALUE_CHARS)
+        : rawValue;
+    const cost = name.length + value.length;
+    if (used + cost > MAX_HEADER_SNAPSHOT_BYTES) return;
+    out[name] = value;
+    used += cost;
+  };
+
+  // Prioritize x-mantis-* host-context headers so large alphabetically earlier
+  // headers (e.g. accept, cache-control) cannot starve them out of the budget.
   h.forEach((v, k) => {
     const name = k.toLowerCase();
     if (!isSafeHeaderName(name)) return;
-    const cost = name.length + (v?.length ?? 0);
-    if (used + cost > MAX_HEADER_SNAPSHOT_BYTES) return;
-    out[name] = v;
-    used += cost;
+    if (name.startsWith("x-mantis-")) {
+      append(name, v);
+    } else {
+      deferred.push([name, v]);
+    }
   });
+  for (const [name, v] of deferred) {
+    append(name, v);
+  }
   return out;
 }

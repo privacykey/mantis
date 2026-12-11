@@ -1,6 +1,5 @@
 import { access, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
-import { createInterface } from "node:readline/promises";
 import {
   getCloudflareServiceAuth,
   getKey,
@@ -23,6 +22,7 @@ import {
 } from "../lib/backup.js";
 import { c, emit, fail, isJsonMode, safeText, mark } from "../lib/out.js";
 import { installPlugin, parseInstallSpec } from "../lib/plugins/install.js";
+import { createPrompter } from "../lib/prompt.js";
 
 export type BackupCmdOpts = {
   out?: string;
@@ -426,22 +426,18 @@ async function readPassphrase(opts: {
     );
   }
 
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  const prompter = createPrompter();
   try {
-    // Note: this echoes input. Node's readline doesn't have native silent
-    // mode without bringing in a dependency. The passphrase is for an
-    // encrypted file, not for live auth, so echo-on-screen is a tolerable
-    // trade-off and matches `mantis edge set-key`'s paste prompt.
-    const first = (await rl.question(`${opts.label}: `)).trim();
+    const first = await prompter.askSecret(`${opts.label}: `);
     if (!first) fail(`${opts.label} cannot be empty`);
     if (!opts.confirm) return first;
 
-    const second = (await rl.question(`${opts.label} (confirm): `)).trim();
+    const second = await prompter.askSecret(`${opts.label} (confirm): `);
     if (!safeEqualString(first, second)) {
       fail("passphrases did not match — aborting without writing the bundle.");
     }
     return first;
   } finally {
-    rl.close();
+    prompter.close();
   }
 }

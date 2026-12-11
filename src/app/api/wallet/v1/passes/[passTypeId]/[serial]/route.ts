@@ -5,9 +5,15 @@ import {
   authenticateWalletRequest,
   recordWalletHit,
 } from "@/lib/installers/wallet-hit";
+import { rateLimit, rateLimitHeaders } from "@/lib/rate-limit";
+import { extractIp } from "@/lib/request-info";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+// PKCS#7 signing + ZIP generation is CPU-bound; bound refreshes per key + IP
+// so a holder of a pass authenticationToken cannot amplify signing load.
+const PASS_FETCH_RATE_LIMIT = { limit: 20, windowMs: 60_000 } as const;
 
 type Ctx = {
   params: Promise<{ passTypeId: string; serial: string }>;
@@ -22,6 +28,18 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   const { passTypeId, serial } = await ctx.params;
   const auth = await authenticateWalletRequest(req, passTypeId, serial);
   if (!auth.ok) return new NextResponse(null, { status: auth.status });
+
+  const ip = extractIp(req);
+  const rl = rateLimit(
+    `wallet-pass:${auth.key.id}:${ip ?? "anon"}`,
+    PASS_FETCH_RATE_LIMIT,
+  );
+  if (!rl.ok) {
+    return new NextResponse(null, {
+      status: 429,
+      headers: rateLimitHeaders(rl),
+    });
+  }
 
   if (!await recordWalletHit(req, auth.key, "wallet-fetched")) return new NextResponse(null, { status: 503, headers: { "Retry-After": "1" } });
 

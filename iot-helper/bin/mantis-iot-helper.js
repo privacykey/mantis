@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { open, readFile, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { isIP } from "node:net";
 import { platform } from "node:os";
 
 const DEFAULT_INTERVAL_SECONDS = 30;
 const DEFAULT_COOLDOWN_SECONDS = 900;
 const DEFAULT_DELIVERY_TIMEOUT_SECONDS = 10;
+const RUN_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+const INTERFACE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$/;
 
 // Bounds for one log watcher in one poll. A watched log is filled by whatever
 // the host's syslog receiver accepts from the LAN, so how much it grows
@@ -43,7 +46,12 @@ export async function main(argv = process.argv.slice(2)) {
   console.error(`mantis-iot-helper watching ${config.devices?.length ?? 0} devices, ${config.log_watchers?.length ?? 0} logs`);
 
   do {
-    await tick(config, state, { cooldownMs, dryRun, deliveryTimeoutMs });
+    try {
+      await tick(config, state, { cooldownMs, dryRun, deliveryTimeoutMs });
+    } catch (err) {
+      console.error("tick failed", err instanceof Error ? err.message : String(err));
+      if (once) throw err;
+    }
     if (once) break;
     await sleep(intervalMs);
   } while (true);
@@ -61,30 +69,38 @@ export async function tick(config, state, opts) {
   const neighbors = opts.neighbors ?? await getNeighbors();
   const now = new Date();
   for (const device of config.devices ?? []) {
-    const networkInterface = device.interface ?? config.interface;
-    const present = await isDevicePresent({ ...device, interface: networkInterface }, neighbors);
-    if (!present) continue;
-    if (isAllowedNow(device.allowed, now)) continue;
-    const { mantis_url: _omitted, ...safeDevice } = device;
-    await fireWithCooldown({
-      key: `device:${device.name}:unexpected-online`,
-      state,
-      cooldownMs: opts.cooldownMs,
-      dryRun: opts.dryRun,
-      deliveryTimeoutMs: opts.deliveryTimeoutMs,
-      url: device.mantis_url,
-      event: "unexpected-online",
-      source: "iot-network",
-      device: device.name,
-      mac: normalizeMac(device.mac),
-      ip: device.ip,
-      networkInterface,
-      payload: { device: safeDevice, present, at: now.toISOString() },
-    });
+    try {
+      const networkInterface = device.interface ?? config.interface;
+      const present = await isDevicePresent({ ...device, interface: networkInterface }, neighbors);
+      if (!present) continue;
+      if (isAllowedNow(device.allowed, now)) continue;
+      const { mantis_url: _omitted, ...safeDevice } = device;
+      await fireWithCooldown({
+        key: `device:${device.name}:unexpected-online`,
+        state,
+        cooldownMs: opts.cooldownMs,
+        dryRun: opts.dryRun,
+        deliveryTimeoutMs: opts.deliveryTimeoutMs,
+        url: device.mantis_url,
+        event: "unexpected-online",
+        source: "iot-network",
+        device: device.name,
+        mac: normalizeMac(device.mac),
+        ip: device.ip,
+        networkInterface,
+        payload: { device: safeDevice, present, at: now.toISOString() },
+      });
+    } catch (err) {
+      console.error("device check failed", device?.name ?? "-", err instanceof Error ? err.message : String(err));
+    }
   }
 
   for (const watcher of config.log_watchers ?? []) {
-    await scanLogWatcher(watcher, state, opts);
+    try {
+      await scanLogWatcher(watcher, state, opts);
+    } catch (err) {
+      console.error("log watcher failed", watcher?.name ?? "-", err instanceof Error ? err.message : String(err));
+    }
   }
 }
 
@@ -167,9 +183,15 @@ function addNeighbor(neighbors, entry) {
 }
 
 async function ping(ip, networkInterface) {
+  if (typeof ip !== "string" || isIP(ip) === 0) return false;
+  if (networkInterface !== undefined && networkInterface !== null && networkInterface !== "") {
+    if (typeof networkInterface !== "string" || !INTERFACE_NAME_RE.test(networkInterface)) {
+      return false;
+    }
+  }
   const args = platform() === "darwin"
-    ? ["-c", "1", "-W", "1000", ip]
-    : ["-c", "1", "-W", "1", ip];
+    ? ["-c", "1", "-W", "1000", "--", ip]
+    : ["-c", "1", "-W", "1", "--", ip];
   if (networkInterface) args.unshift(platform() === "darwin" ? "-b" : "-I", networkInterface);
   try {
     await run("ping", args, { timeoutMs: 2500 });
@@ -208,7 +230,13 @@ export async function scanLogWatcher(watcher, state, opts) {
   if (position.offset >= info.size) return;
 
   const limits = logLimits(opts);
-  const re = new RegExp(watcher.pattern, "i");
+  let re;
+  try {
+    re = new RegExp(watcher.pattern, "i");
+  } catch (err) {
+    console.error("invalid log watcher pattern", watcher.name, err instanceof Error ? err.message : String(err));
+    return;
+  }
   // While this watcher is in its cooldown a match cannot alert (delivery
   // would discard it), so it is not worth an event — and must not use up the
   // per-poll event budget, or a run of matching lines would hold back the
@@ -338,7 +366,7 @@ export async function fireWithCooldown({
   networkInterface,
   payload,
 }) {
-  if (!url) return false;
+  if (!isHttpUrl(url)) return false;
   const targetKey = JSON.stringify([key, url]);
   const now = Date.now();
   const last = state.firedAt.get(targetKey);
@@ -419,29 +447,63 @@ function parseHm(raw) {
   return Math.min(1439, Math.max(0, Number(match[1]) * 60 + Number(match[2])));
 }
 
-function run(cmd, args, { timeoutMs = 5000 } = {}) {
+function isHttpUrl(value) {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function run(cmd, args, { timeoutMs = 5000, maxOutputBytes = RUN_MAX_OUTPUT_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let settled = false;
+    const finish = (err, out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(out);
+    };
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new Error(`${cmd} timed out`));
+      finish(new Error(`${cmd} timed out`));
     }, timeoutMs);
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     child.stdout.on("data", (d) => {
-      stdout += d;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      stdoutBytes += buf.length;
+      if (stdoutBytes > maxOutputBytes) {
+        child.kill("SIGKILL");
+        finish(new Error(`${cmd} stdout exceeded ${maxOutputBytes} bytes`));
+        return;
+      }
+      stdoutChunks.push(buf);
     });
     child.stderr.on("data", (d) => {
-      stderr += d;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      stderrBytes += buf.length;
+      if (stderrBytes > maxOutputBytes) {
+        child.kill("SIGKILL");
+        finish(new Error(`${cmd} stderr exceeded ${maxOutputBytes} bytes`));
+        return;
+      }
+      stderrChunks.push(buf);
     });
     child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
+      finish(err);
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(stdout);
-      else reject(new Error(stderr || `${cmd} exited ${code}`));
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (code === 0) finish(null, stdout);
+      else finish(new Error(stderr || `${cmd} exited ${code}`));
     });
   });
 }

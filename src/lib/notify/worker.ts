@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { type NotificationChannel } from "@/db/schema";
 import { log } from "@/lib/log";
-import { runRetentionSweep } from "@/lib/retention";
+import { runRetentionSweepIfDue } from "@/lib/retention";
 import { openSecretOrNull } from "@/lib/secret-box";
 import { causeDetail } from "@/lib/ssrf";
 import { loadSendContext, send } from "./senders";
@@ -39,11 +39,11 @@ export function startNotifyWorker(
         const processed = await processBatch(BATCH_SIZE);
 
         // Hourly retention sweep, piggy-backed on the worker loop so we don't
-        // need a separate cron. Idempotent — safe if multiple workers run.
+        // need a separate cron. Coordinates across replicas via rate_limits.
         if (Date.now() - lastRetentionAt >= RETENTION_INTERVAL_MS) {
           lastRetentionAt = Date.now();
           try {
-            await runRetentionSweep();
+            await runRetentionSweepIfDue();
           } catch (err) {
             log.error({ err }, "retention sweep failed");
           }

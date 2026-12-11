@@ -21,7 +21,11 @@ function candidates(): ClipboardCommand[] {
     return [
       {
         cmd: systemExe("powershell.exe"),
-        args: ["-NoProfile", "-Command", "Set-Clipboard"],
+        args: ["-NoProfile", "-Command", "$input | Set-Clipboard"],
+      },
+      {
+        cmd: systemExe("clip.exe"),
+        args: [],
       },
     ];
   }

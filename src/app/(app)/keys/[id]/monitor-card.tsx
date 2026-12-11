@@ -54,12 +54,38 @@ export function MonitorCard({
   useEffect(() => {
     setSnapshotReady(false);
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const controller = new AbortController();
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeController: AbortController | null = null;
+
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+
+    const schedule = () => {
+      clearTimer();
+      if (disposed || document.hidden) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void poll();
+      }, 3000);
+    };
+
     const poll = async () => {
+      if (disposed || inFlight) return;
+      clearTimer();
+      inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
+      const reqTimeout = setTimeout(() => controller.abort(), 10_000);
       try {
         const response = await fetch(`/api/keys/${keyId}/monitor`, {
-          cache: "no-store", redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+          cache: "no-store",
+          redirect: "error",
+          signal: controller.signal,
         });
         if (!response.ok) throw new Error("monitor status unavailable");
         const next = parseMonitorSnapshot(await response.json());
@@ -75,11 +101,26 @@ export function MonitorCard({
           setSnapshotReady(false);
         }
       } finally {
-        if (!disposed) timer = setTimeout(poll, 3000);
+        clearTimeout(reqTimeout);
+        if (activeController === controller) activeController = null;
+        inFlight = false;
+        if (!disposed) schedule();
       }
     };
+
+    const onVisibility = () => {
+      if (disposed) return;
+      if (document.hidden) clearTimer();
+      else if (!inFlight) void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void poll();
-    return () => { disposed = true; controller.abort(); clearTimeout(timer); };
+    return () => {
+      disposed = true;
+      clearTimer();
+      activeController?.abort();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [draftScope, keyId, actionState, resetState]);
   const canSubmit = snapshotReady && draft.loaded && !saving && !resetting;
 
@@ -170,7 +211,7 @@ export function MonitorCard({
         {actionState.saved && !draft.unsaved && <p role="status" className="text-xs text-emerald-400">Monitor settings saved.</p>}
       </form>
 
-      {mode !== "off" && (
+      {live.mode !== "off" && (
         <div className="mt-4 pt-3 border-t border-neutral-900">
           <div className="text-xs uppercase tracking-wide text-neutral-500 mb-1">
             status URL
@@ -221,7 +262,15 @@ function StateBadge({
   if (state === "tripped") {
     return (
       <span className="text-xs text-red-400 px-2 py-1 bg-red-950/40 rounded">
-        ● tripped{trippedAt ? ` @ ${formatTime(trippedAt)}` : ""}
+        ● tripped
+        {trippedAt ? (
+          <>
+            {" @ "}
+            <time dateTime={trippedAt} suppressHydrationWarning>
+              {formatTime(trippedAt)}
+            </time>
+          </>
+        ) : null}
       </span>
     );
   }

@@ -89,5 +89,26 @@ describe("buildResponse", () => {
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("https://example.com/target");
     expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  it("falls back to gif for unparseable http redirect targets and hardens html headers", () => {
+    const badRedirect = buildResponse({
+      w: "https://x.com/h",
+      r: "redirect",
+      p: { url: "https://exa mple.com/\r\nSet-Cookie: a=1" },
+    });
+    expect(badRedirect.status).toBe(200);
+    expect(badRedirect.headers.get("content-type")).toBe("image/gif");
+    expect(badRedirect.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const html = buildResponse({
+      w: "https://x.com/h",
+      r: "html",
+      p: { html: "<p>hi</p>" },
+    });
+    expect(html.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(html.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(html.headers.get("referrer-policy")).toBe("no-referrer");
   });
 });

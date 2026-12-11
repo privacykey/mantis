@@ -32,6 +32,23 @@ import { HitTail } from "../lib/hit-anchor.js";
 import { resolveKeyRefDetailed } from "../lib/resolve.js";
 import { withClient, type GlobalOpts } from "../lib/runner.js";
 
+const MAX_PAGES = 1000;
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export type HitsOpts = GlobalOpts & {
   limit?: string;
   verbose?: boolean;
@@ -55,8 +72,23 @@ export async function hitsCmd(id: string, opts: HitsOpts): Promise<void> {
       return;
     }
 
-    const page = await client.listHits(fullId, { limit });
-    const filtered = page.data.filter(filter);
+    const data: Hit[] = [];
+    let cursor: string | undefined;
+    let nextCursor: string | null = null;
+    const seenCursors = new Set<string>();
+    for (let pageCount = 0; data.length < limit && pageCount < MAX_PAGES; pageCount++) {
+      const remaining = limit - data.length;
+      const page = await client.listHits(fullId, {
+        limit: Math.min(remaining, 200),
+        cursor,
+      });
+      data.push(...page.data);
+      nextCursor = page.next_cursor;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    const filtered = data.filter(filter);
     emit(
       () =>
         render(filtered, {
@@ -64,9 +96,9 @@ export async function hitsCmd(id: string, opts: HitsOpts): Promise<void> {
           ref: id,
           keyId: fullId,
           key: resolved.key,
-          more: page.next_cursor != null,
+          more: nextCursor != null,
         }),
-      { data: filtered, next_cursor: page.next_cursor },
+      { data: filtered, next_cursor: nextCursor },
     );
   });
 }
@@ -121,34 +153,44 @@ async function followHits(
     c.dim(`following ${id.slice(0, 8)}; ctrl-c to stop\n`),
   );
 
-  let stop = false;
-  process.on("SIGINT", () => {
-    stop = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const onInterrupt = () => {
+    controller.abort();
     process.stderr.write("\n");
-  });
+  };
+  process.on("SIGINT", onInterrupt);
 
-  while (!stop) {
-    await new Promise((r) => setTimeout(r, intervalMs));
-    if (stop) break;
-    try {
-      const since = tail.since();
-      const arrived: Hit[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await client.listRecentHits({ key_id: id, since, cursor, limit: 500 });
-        arrived.push(...page.data);
-        cursor = page.next_cursor ?? undefined;
-      } while (cursor);
-      // Oldest-first so the stream reflects arrival order.
-      for (const h of tail.accept(arrived)) {
-        if (!filter(h)) continue;
-        printFollowLine(h);
+  try {
+    while (!signal.aborted) {
+      await abortableDelay(intervalMs, signal);
+      if (signal.aborted) break;
+      try {
+        const since = tail.since();
+        const arrived: Hit[] = [];
+        let cursor: string | undefined;
+        const seenCursors = new Set<string>();
+        for (let pageCount = 0; pageCount < MAX_PAGES; pageCount++) {
+          const page = await client.listRecentHits({ key_id: id, since, cursor, limit: 500 });
+          arrived.push(...page.data);
+          const next = page.next_cursor ?? undefined;
+          if (!next || seenCursors.has(next)) break;
+          seenCursors.add(next);
+          cursor = next;
+        }
+        // Oldest-first so the stream reflects arrival order.
+        for (const h of tail.accept(arrived)) {
+          if (!filter(h)) continue;
+          printFollowLine(h);
+        }
+      } catch (err) {
+        process.stderr.write(
+          c.red(`follow error: ${safeText(err instanceof Error ? err.message : String(err))}\n`),
+        );
       }
-    } catch (err) {
-      process.stderr.write(
-        c.red(`follow error: ${safeText(err instanceof Error ? err.message : String(err))}\n`),
-      );
     }
+  } finally {
+    process.off("SIGINT", onInterrupt);
   }
 }
 

@@ -62,6 +62,12 @@ export async function authenticateWalletRequest(
   if (!verifyAuthToken(key.id, cfg.authSecret, presented)) {
     return { ok: false, status: 401 };
   }
+  if (key.disabledAt !== null) {
+    return { ok: false, status: 401 };
+  }
+  if (key.expiresAt && key.expiresAt.getTime() <= Date.now()) {
+    return { ok: false, status: 401 };
+  }
   return { ok: true, key };
 }
 

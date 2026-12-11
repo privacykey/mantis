@@ -25,15 +25,16 @@ export type LocalBundleFiles = {
   files: Record<string, string>;
 };
 
+const EXPECTED_PLATFORM_FOR_OS: Record<string, NodeJS.Platform> = {
+  macos: "darwin",
+  linux: "linux",
+  windows: "win32",
+};
+
 /** `--install` only makes sense when the profile matches this machine. */
 export function assertBundleInstallableHere(os: string): void {
-  if (os === "windows" && process.platform !== "win32") {
-    fail(
-      "--install can only apply a windows profile on Windows; use --bundle and copy it across",
-      ExitCode.Usage,
-    );
-  }
-  if (os !== "windows" && process.platform === "win32") {
+  const expected = EXPECTED_PLATFORM_FOR_OS[os];
+  if (!expected || process.platform !== expected) {
     fail(
       `--install can only apply a ${os} profile on ${os}; use --bundle and copy it across`,
       ExitCode.Usage,

@@ -53,11 +53,17 @@ export async function doctorCmd(opts: DoctorOpts): Promise<void> {
   const skip = (name: string, detail: string) =>
     checks.push({ status: "ok", name, detail, skipped: true });
 
-  const selectedProfile = opts.baseUrl
+  const explicitProfile = opts.baseUrl
     ? undefined
-    : opts.profile ?? (await getCurrentProfileName());
+    : opts.profile ?? process.env.MANTIS_PROFILE;
+  const envBaseUrl =
+    !opts.baseUrl && !explicitProfile ? process.env.MANTIS_BASE_URL : undefined;
+  const selectedProfile =
+    opts.baseUrl || envBaseUrl
+      ? undefined
+      : explicitProfile ?? (await getCurrentProfileName());
   const profile = selectedProfile ? await getProfile(selectedProfile) : null;
-  const baseUrl = normalizeUrl(opts.baseUrl ?? profile?.baseUrl);
+  const baseUrl = normalizeUrl(opts.baseUrl ?? envBaseUrl ?? profile?.baseUrl);
 
   if (selectedProfile && profile) {
     add(
@@ -69,31 +75,41 @@ export async function doctorCmd(opts: DoctorOpts): Promise<void> {
     );
   } else if (opts.baseUrl) {
     add("ok", "profile", "using --base-url override");
+  } else if (envBaseUrl) {
+    add("ok", "profile", `using MANTIS_BASE_URL (${envBaseUrl})`);
+  } else if (explicitProfile) {
+    add(
+      "fail",
+      "profile",
+      `profile '${explicitProfile}' not found`,
+      `Run \`mantis login --profile ${explicitProfile}\` or \`mantis profile list\``,
+    );
   } else {
     add(
       "fail",
       "profile",
       "no active profile",
-      "Run `mantis login` or pass --base-url and --key",
+      "Run `mantis login`, pass --base-url and --key, or set MANTIS_BASE_URL + MANTIS_API_KEY",
     );
   }
 
+  const resolvedKey =
+    opts.key ?? process.env.MANTIS_API_KEY ?? (baseUrl ? getKey(baseUrl) : null);
   if (baseUrl) {
-    const storedKey = opts.key ?? getKey(baseUrl);
-    if (storedKey) {
+    if (resolvedKey) {
       add(
         "ok",
         "api key",
-        `${storedKey.slice(0, 12)}...`,
+        `${resolvedKey.slice(0, 12)}...`,
         undefined,
-        `${storedKey.slice(0, 12)}${glyph("…", "...")}${storedKey.slice(-4)}`,
+        `${resolvedKey.slice(0, 12)}${glyph("…", "...")}${resolvedKey.slice(-4)}`,
       );
     } else {
       add(
         "fail",
         "api key",
         `no API key for ${baseUrl}`,
-        "Run `mantis login` or pass --key",
+        "Run `mantis login`, pass --key, or set MANTIS_API_KEY",
       );
     }
   }
@@ -132,7 +148,7 @@ export async function doctorCmd(opts: DoctorOpts): Promise<void> {
   }
 
   let samplePublicOrigin = normalizeUrl(opts.publicUrl);
-  if (baseUrl && (opts.key || getKey(baseUrl))) {
+  if (baseUrl && resolvedKey) {
     try {
       const auth = await resolveAuth({
         baseUrl: opts.baseUrl,

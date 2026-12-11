@@ -15,6 +15,9 @@ export function SelfOriginsEditor({ keyId, initial }: { keyId: string; initial: 
   useEffect(() => {
     if (state.saved || state.error) setDirty(false);
   }, [state]);
+  useEffect(() => {
+    if (!dirty) setValue(initial.join("\n"));
+  }, [initial, dirty]);
 
   const startEditing = () => {
     setValue(initial.join("\n"));

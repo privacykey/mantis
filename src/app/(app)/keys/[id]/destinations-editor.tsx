@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { setDestinationsAction, type DestinationsActionState } from "../actions";
 
@@ -19,6 +19,7 @@ export function DestinationsEditor({ keyId, initial }: { keyId: string; initial:
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<Row[]>(initial);
   const [dirty, setDirty] = useState(false);
+  const nextRowId = useRef(0);
   const [state, formAction] = useActionState<DestinationsActionState, FormData>(
     setDestinationsAction,
     {},
@@ -26,6 +27,9 @@ export function DestinationsEditor({ keyId, initial }: { keyId: string; initial:
   useEffect(() => {
     if (state.saved || state.error) setDirty(false);
   }, [state]);
+  useEffect(() => {
+    if (!dirty) setRows(initial);
+  }, [initial, dirty]);
 
   const startEditing = () => {
     setRows(initial);
@@ -79,7 +83,7 @@ export function DestinationsEditor({ keyId, initial }: { keyId: string; initial:
           </button>
         </div>
       ))}
-      <button type="button" onClick={() => { setDirty(true); setRows((current) => [...current, { id: crypto.randomUUID(), channel: "webhook", target: "" }]); }} disabled={rows.length >= 50} className="block text-xs text-blue-400 hover:underline bg-transparent border-0 p-0 cursor-pointer font-[inherit] disabled:opacity-50">
+      <button type="button" onClick={() => { setDirty(true); setRows((current) => [...current, { id: `new-${++nextRowId.current}`, channel: "webhook", target: "" }]); }} disabled={rows.length >= 50} className="block text-xs text-blue-400 hover:underline bg-transparent border-0 p-0 cursor-pointer font-[inherit] disabled:opacity-50">
         + add destination
       </button>
       {state.error && !dirty && <p role="alert" className="text-xs text-red-400">{state.error}</p>}

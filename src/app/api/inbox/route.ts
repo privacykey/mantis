@@ -14,6 +14,12 @@ export async function GET(req: NextRequest) {
   // even though the capture endpoint itself is unauthenticated by design.
   const auth = await requireApiKeyOrSession(req);
   if (!auth.ok) return auth.res;
+  if (!auth.key.isAdmin) {
+    return NextResponse.json(
+      { error: "forbidden", message: "dev inbox is admin-only" },
+      { status: 403 },
+    );
+  }
 
   const slug = req.nextUrl.searchParams.get("slug") ?? undefined;
   const since = Number(req.nextUrl.searchParams.get("since") ?? "0");
@@ -28,6 +34,12 @@ export async function DELETE(req: NextRequest) {
   }
   const auth = await requireApiKeyOrSession(req);
   if (!auth.ok) return auth.res;
+  if (!auth.key.isAdmin) {
+    return NextResponse.json(
+      { error: "forbidden", message: "dev inbox is admin-only" },
+      { status: 403 },
+    );
+  }
 
   clearCaptures();
   return new NextResponse(null, { status: 204 });

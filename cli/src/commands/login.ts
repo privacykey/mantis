@@ -1,4 +1,3 @@
-import { createInterface, type Interface } from "node:readline/promises";
 import { MantisClient } from "../lib/api.js";
 import {
   DEFAULT_PROFILE,
@@ -10,7 +9,7 @@ import {
   useProfile,
 } from "../lib/config.js";
 import { c, ExitCode, fail, isJsonMode, mark } from "../lib/out.js";
-import { canPrompt, readStdin } from "../lib/prompt.js";
+import { canPrompt, createPrompter, readStdin, type Prompter } from "../lib/prompt.js";
 
 const KEY_RE = /^mantis_live_[A-Za-z0-9_-]+$/;
 const URL_RE = /^https?:\/\/.+/;
@@ -48,12 +47,12 @@ export async function loginCmd(opts: {
     );
   }
 
-  let rl: Interface | undefined;
+  let prompter: Prompter | undefined;
   try {
     if (interactive && !opts.url) {
-      rl ??= createInterface({ input: process.stdin, output: process.stderr });
+      prompter ??= createPrompter();
       const prompt = url ? `Base URL [${url}]: ` : "Base URL: ";
-      const answer = (await rl.question(prompt)).trim();
+      const answer = await prompter.ask(prompt);
       if (answer) url = answer;
     }
     if (!URL_RE.test(url)) {
@@ -62,13 +61,13 @@ export async function loginCmd(opts: {
     url = url.replace(/\/$/, "");
 
     if (interactive && !key) {
-      rl ??= createInterface({ input: process.stdin, output: process.stderr });
+      prompter ??= createPrompter();
       process.stderr.write(
         `${c.dim('This is the bootstrap admin key printed to the server logs on first boot:')}\n` +
           `${c.dim('  docker compose logs mantis | grep "bootstrap API key" -A1')}\n` +
           `${c.dim("(or whatever you set via BOOTSTRAP_API_KEY)")}\n`,
       );
-      key = (await rl.question("API key (mantis_live_...): ")).trim();
+      key = await prompter.askSecret("API key (mantis_live_...): ");
     }
     if (!KEY_RE.test(key)) {
       return fail(
@@ -114,7 +113,7 @@ export async function loginCmd(opts: {
       `${c.dim("Next:")} ${c.cyan("mantis doctor")} ${c.dim("# verify server health & auth")}\n`,
     );
   } finally {
-    rl?.close();
+    prompter?.close();
   }
 }
 

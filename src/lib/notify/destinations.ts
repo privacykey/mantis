@@ -64,7 +64,77 @@ export type DestinationInput = {
 export type DestinationResult = {
   destination: NotificationDestination;
   activation: { ok: boolean; error?: string };
+  /** True when replaceDestinations/replaceGlobalDestinations kept an existing row unchanged. */
+  carried?: boolean;
 };
+
+const ACTIVATION_PING_CONCURRENCY = 5;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function pingAndRefreshDestinations(
+  key: Key | null,
+  entries: Array<{ destination: NotificationDestination; carried: boolean }>,
+): Promise<DestinationResult[]> {
+  const activations = await mapWithConcurrency(
+    entries,
+    ACTIVATION_PING_CONCURRENCY,
+    async ({ destination, carried }): Promise<DestinationResult["activation"]> => {
+      if (carried) {
+        return {
+          ok: destination.lastActivationStatus === "ok",
+          error: destination.lastActivationError ?? undefined,
+        };
+      }
+      try {
+        return await fireActivationPing(key, destination);
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  );
+
+  const pingedIds = entries
+    .filter((entry) => !entry.carried)
+    .map((entry) => entry.destination.id);
+  const refreshedById = new Map<string, NotificationDestination>();
+  if (pingedIds.length > 0) {
+    const refreshedRows = await db
+      .select()
+      .from(notificationDestinations)
+      .where(inArray(notificationDestinations.id, pingedIds))
+      .catch(() => [] as NotificationDestination[]);
+    for (const row of refreshedRows) {
+      refreshedById.set(row.id, row);
+    }
+  }
+
+  return entries.map(({ destination, carried }, idx) => ({
+    destination: refreshedById.get(destination.id) ?? destination,
+    activation: activations[idx]!,
+    carried,
+  }));
+}
 
 /** Commit a new key and its destinations together, then test delivery. */
 export function createKeyWithDestinations(
@@ -107,25 +177,10 @@ export async function createKeyWithDestinations(
   });
   if (!created) return { key: null, results: [] };
 
-  const results: DestinationResult[] = [];
-  for (const destination of created.destinations) {
-    let activation: DestinationResult["activation"];
-    try {
-      activation = await fireActivationPing(created.key, destination);
-    } catch (err) {
-      activation = {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-    const [refreshed] = await db
-      .select()
-      .from(notificationDestinations)
-      .where(eq(notificationDestinations.id, destination.id))
-      .limit(1)
-      .catch(() => [destination]);
-    results.push({ destination: refreshed ?? destination, activation });
-  }
+  const results = await pingAndRefreshDestinations(
+    created.key,
+    created.destinations.map((destination) => ({ destination, carried: false })),
+  );
   return { key: created.key, results };
 }
 
@@ -211,28 +266,7 @@ export async function replaceDestinations(
     return rows;
   });
 
-  const results: DestinationResult[] = [];
-  for (const { destination, carried } of persisted) {
-    let activation: DestinationResult["activation"] = {
-      ok: destination.lastActivationStatus === "ok",
-      error: destination.lastActivationError ?? undefined,
-    };
-    if (!carried) {
-      try {
-        activation = await fireActivationPing(key, destination);
-      } catch (err) {
-        activation = { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    }
-    const [refreshed] = await db
-      .select()
-      .from(notificationDestinations)
-      .where(eq(notificationDestinations.id, destination.id))
-      .limit(1)
-      .catch(() => [destination]);
-    results.push({ destination: refreshed ?? destination, activation });
-  }
-  return results;
+  return pingAndRefreshDestinations(key, persisted);
 }
 
 export async function listDestinations(
@@ -314,28 +348,7 @@ export async function replaceGlobalDestinations(
     return rows;
   });
 
-  const results: DestinationResult[] = [];
-  for (const { destination, carried } of persisted) {
-    let activation: DestinationResult["activation"] = {
-      ok: destination.lastActivationStatus === "ok",
-      error: destination.lastActivationError ?? undefined,
-    };
-    if (!carried) {
-      try {
-        activation = await fireActivationPing(null, destination);
-      } catch (err) {
-        activation = { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    }
-    const [refreshed] = await db
-      .select()
-      .from(notificationDestinations)
-      .where(eq(notificationDestinations.id, destination.id))
-      .limit(1)
-      .catch(() => [destination]);
-    results.push({ destination: refreshed ?? destination, activation });
-  }
-  return results;
+  return pingAndRefreshDestinations(null, persisted);
 }
 
 export type SerializeOpts = {

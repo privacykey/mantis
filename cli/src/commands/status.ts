@@ -22,7 +22,7 @@ import {
   tripped,
 } from "../lib/out.js";
 import { deliveryLegend, hitsTable } from "../lib/hit-format.js";
-import { parseLimit } from "../lib/parse.js";
+import { parseIntervalMs, parseLimit } from "../lib/parse.js";
 import { resolveKeyRef } from "../lib/resolve.js";
 import { withClient, type GlobalOpts } from "../lib/runner.js";
 
@@ -53,17 +53,42 @@ async function fetchStatusSafe(
   }
 }
 
+const STATUS_FETCH_CONCURRENCY = 8;
+const MAX_PAGES = 1000;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export async function statusCmd(
   idOrUndefined: string | undefined,
   opts: StatusOpts,
 ): Promise<void> {
+  const watchIntervalMs = opts.watch
+    ? Math.max(2000, parseIntervalMs(opts.interval, 5))
+    : undefined;
   await withClient(opts, async (client) => {
     const fullId = idOrUndefined
       ? await resolveKeyRef(client, idOrUndefined)
       : null;
     const load = () => fullId ? loadDetail(client, fullId, opts) : loadList(client, opts);
-    if (opts.watch && !isJsonMode()) {
-      await watchLoop(load, opts);
+    if (watchIntervalMs !== undefined && !isJsonMode()) {
+      await watchLoop(load, watchIntervalMs);
       return;
     }
     (await load())();
@@ -72,9 +97,8 @@ export async function statusCmd(
 
 async function watchLoop(
   load: () => Promise<() => void>,
-  opts: StatusOpts,
+  intervalMs: number,
 ): Promise<void> {
-  const intervalMs = Math.max(2000, Number(opts.interval ?? "5") * 1000);
   const controller = new AbortController();
   const { signal } = controller;
   let render: (() => void) | undefined;
@@ -137,14 +161,27 @@ async function loadDetail(
   const status = await fetchStatusSafe(client, key.id);
   if (status.status === "error") process.exitCode = 1;
 
-  // Pull the hit slice we need to explain the trip.
+  // Pull the hit slice we need to explain the trip (paginating when --limit > 200).
   const hitLimit = parseLimit(opts.limit);
-  const hitsResp =
-    key.monitor_mode === "off"
-      ? { data: [] as Hit[], next_cursor: null }
-      : await client.listHits(id, { limit: hitLimit });
+  const hitData: Hit[] = [];
+  if (key.monitor_mode !== "off") {
+    let cursor: string | undefined;
+    const seenCursors = new Set<string>();
+    for (let pageCount = 0; hitData.length < hitLimit && pageCount < MAX_PAGES; pageCount++) {
+      const remaining = hitLimit - hitData.length;
+      const page = await client.listHits(id, {
+        limit: Math.min(remaining, 200),
+        cursor,
+      });
+      hitData.push(...page.data);
+      const next = page.next_cursor ?? undefined;
+      if (!next || seenCursors.has(next)) break;
+      seenCursors.add(next);
+      cursor = next;
+    }
+  }
 
-  const explained = explainTrip(key, status, hitsResp.data);
+  const explained = explainTrip(key, status, hitData);
 
   return () => emit(
     () => {
@@ -236,11 +273,15 @@ async function loadDetail(
 async function loadList(client: MantisClient, opts: StatusOpts): Promise<() => void> {
   const keys: Key[] = [];
   let cursor: string | undefined;
-  do {
+  const seenCursors = new Set<string>();
+  for (let pageCount = 0; pageCount < MAX_PAGES; pageCount++) {
     const page = await client.listKeys({ limit: 200, cursor });
     keys.push(...page.data);
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor);
+    const next = page.next_cursor ?? undefined;
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
+    cursor = next;
+  }
 
   const monitored = keys.filter((k) => k.monitor_mode !== "off");
 
@@ -258,12 +299,15 @@ async function loadList(client: MantisClient, opts: StatusOpts): Promise<() => v
     );
   }
 
-  // Fetch status for each in parallel.
-  const statuses = await Promise.all(
-    monitored.map(async (k) => ({
+  // Fetch status for each with bounded concurrency so large fleets don't
+  // saturate the server or socket pool.
+  const statuses = await mapWithConcurrency(
+    monitored,
+    STATUS_FETCH_CONCURRENCY,
+    async (k) => ({
       key: k,
       status: await fetchStatusSafe(client, k.id),
-    })),
+    }),
   );
 
   const failed = statuses.filter(({ status }) => status.status === "error");

@@ -11,7 +11,9 @@ const GIF_B64 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const HTML_CSP =
   "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; sandbox";
 
-function gifBytes(): Uint8Array<ArrayBuffer> {
+const GIF_BYTES = decodeGifBytes();
+
+function decodeGifBytes(): Uint8Array<ArrayBuffer> {
   const bin = atob(GIF_B64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -24,7 +26,10 @@ export function buildResponse(payload: Payload): Response {
     case "empty":
       return new Response(null, {
         status: 204,
-        headers: { "cache-control": "no-store" },
+        headers: {
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        },
       });
 
     case "json":
@@ -33,6 +38,7 @@ export function buildResponse(payload: Payload): Response {
         headers: {
           "content-type": "application/json",
           "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
         },
       });
 
@@ -41,7 +47,17 @@ export function buildResponse(payload: Payload): Response {
         typeof payload.p === "object" && payload.p !== null
           ? (payload.p as { url?: unknown }).url
           : undefined;
-      if (typeof target !== "string" || !/^https?:\/\//.test(target)) {
+      if (typeof target !== "string") {
+        return gifResponse();
+      }
+      let safeLocation: string;
+      try {
+        const parsed = new URL(target);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return gifResponse();
+        }
+        safeLocation = parsed.href;
+      } catch {
         // Mis-formed payload — fall back to gif so we don't expose the misconfig
         return gifResponse();
       }
@@ -50,8 +66,9 @@ export function buildResponse(payload: Payload): Response {
       return new Response(null, {
         status: 302,
         headers: {
-          location: target,
+          location: safeLocation,
           "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
         },
       });
     }
@@ -71,6 +88,9 @@ export function buildResponse(payload: Payload): Response {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
           "content-security-policy": HTML_CSP,
+          "x-content-type-options": "nosniff",
+          "cross-origin-resource-policy": "same-origin",
+          "referrer-policy": "no-referrer",
         },
       });
     }
@@ -82,11 +102,12 @@ export function buildResponse(payload: Payload): Response {
 }
 
 function gifResponse(): Response {
-  return new Response(gifBytes(), {
+  return new Response(GIF_BYTES, {
     status: 200,
     headers: {
       "content-type": "image/gif",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     },
   });
 }

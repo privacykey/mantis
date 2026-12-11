@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
-import { createInterface } from "node:readline/promises";
 import {
   getCurrentProfileName,
   getProfile,
@@ -118,16 +117,13 @@ export async function setKeyCmd(opts: {
         "edge set-key needs an interactive terminal to paste the key. Pass it as the second argument or via --key-stdin (leak-free for CI).",
       );
     }
-    const rl = createInterface({
-      input: process.stdin,
-      output: process.stderr,
-    });
+    const prompter = createPrompter();
     try {
-      key = (
-        await rl.question(`edge key for ${workerUrl} (base64url, paste): `)
-      ).trim();
+      key = await prompter.askSecret(
+        `edge key for ${workerUrl} (base64url, paste): `,
+      );
     } finally {
-      rl.close();
+      prompter.close();
     }
   }
   if (!key) {
@@ -218,13 +214,38 @@ export async function deployCmd(opts: {
     );
   }
 
-  // `npx wrangler` resolves the worker's local wrangler (a devDependency) — no
-  // global install or network fetch needed. No shell on POSIX, so the fixed
-  // command and any passthrough args can't be re-parsed by a shell; Windows
-  // needs shell:true to resolve the npx.cmd shim.
-  const isWin = process.platform === "win32";
-  const cmd = isWin ? "npx.cmd" : "npx";
-  const args = ["wrangler", "deploy", ...(opts.args ?? [])];
+  // Prefer invoking wrangler's JS entrypoint directly via Node (shell: false on
+  // every OS, including Windows) so forwarded args can never be re-parsed by
+  // cmd.exe. Fall back to Node's bundled npx-cli.js on Windows or `npx` on POSIX.
+  const localWranglerJs = [
+    join(workerDir, "node_modules", "wrangler", "bin", "wrangler.js"),
+    join(workerDir, "..", "node_modules", "wrangler", "bin", "wrangler.js"),
+  ].find((p) => existsSync(p));
+  const winNpxCli = join(
+    dirname(process.execPath),
+    "node_modules",
+    "npm",
+    "bin",
+    "npx-cli.js",
+  );
+  let cmd: string;
+  let args: string[];
+  if (localWranglerJs) {
+    cmd = process.execPath;
+    args = [localWranglerJs, "deploy", ...(opts.args ?? [])];
+  } else if (process.platform === "win32") {
+    if (!existsSync(winNpxCli)) {
+      fail(
+        `couldn't find wrangler in ${workerDir}/node_modules or Node's npx-cli.js. Run \`npm install\` in ${workerDir} and retry.`,
+        ExitCode.Generic,
+      );
+    }
+    cmd = process.execPath;
+    args = [winNpxCli, "wrangler", "deploy", ...(opts.args ?? [])];
+  } else {
+    cmd = "npx";
+    args = ["wrangler", "deploy", ...(opts.args ?? [])];
+  }
 
   if (!isJsonMode()) {
     process.stderr.write(
@@ -242,7 +263,7 @@ export async function deployCmd(opts: {
       child = spawn(cmd, args, {
         cwd: workerDir,
         stdio: ["inherit", "pipe", "pipe"],
-        shell: isWin,
+        shell: false,
       });
     } catch (err) {
       process.stderr.write(

@@ -29,7 +29,7 @@ export function escapeCode(s: string): string {
  * markdown) so IPs and UAs stay readable.
  */
 export function escapeMarkdown(s: string): string {
-  return s.replace(/[\\`*_~|>[\]()]/g, (c) => `\\${c}`);
+  return s.replace(/[\\`*_~|>[\]()#]/g, (c) => `\\${c}`);
 }
 
 /** Caps literal (unescaped) text at `max` characters, ending in "…" when it was cut. */

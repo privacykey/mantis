@@ -24,6 +24,7 @@ export type AuthResult = { ok: true; key: ApiKey } | { ok: false; res: NextRespo
 // speed-bump that the old in-memory limiter couldn't provide.
 const AUTH_FAIL_LIMIT = 60;
 const AUTH_FAIL_WINDOW_MS = 60_000;
+const API_KEY_LAST_USED_THROTTLE_MS = 60_000;
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -117,14 +118,19 @@ async function resolveByPlaintext(presented: string): Promise<ApiKey | null> {
   const key = rows[0] ?? null;
   if (key) {
     const needsUpgrade = key.hash !== v2;
-    void db
-      .update(apiKeys)
-      .set({
-        lastUsedAt: sql`now()`,
-        ...(needsUpgrade ? { hash: v2 } : {}),
-      })
-      .where(eq(apiKeys.id, key.id))
-      .catch(() => {});
+    const staleLastUsed =
+      !key.lastUsedAt ||
+      Date.now() - key.lastUsedAt.getTime() >= API_KEY_LAST_USED_THROTTLE_MS;
+    if (needsUpgrade || staleLastUsed) {
+      void db
+        .update(apiKeys)
+        .set({
+          lastUsedAt: sql`now()`,
+          ...(needsUpgrade ? { hash: v2 } : {}),
+        })
+        .where(eq(apiKeys.id, key.id))
+        .catch(() => {});
+    }
   }
   return key;
 }

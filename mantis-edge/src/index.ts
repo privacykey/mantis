@@ -1,10 +1,34 @@
 import { forward } from "./forward";
 import { isPrivateLiteralHost } from "./private-host";
 import { buildResponse } from "./response";
-import { b64urlDecode, unseal } from "./seal";
+import {
+  b64urlDecode,
+  importUnsealKey,
+  isWellFormedSealed,
+  unsealWithKey,
+} from "./seal";
 import { CHANNELS, RESPONSE_KINDS, type Env, type Payload } from "./types";
 
 const PATH_RE = /^\/c\/([A-Za-z0-9_-]+)$/;
+const MAX_BLOB_CHARS = 8192;
+const TEXT_DECODER = new TextDecoder();
+
+let cachedKey: { raw: string; key: Promise<CryptoKey> } | null = null;
+
+function getUnsealKey(rawKey: string | undefined): Promise<CryptoKey> | null {
+  if (!rawKey) return null;
+  if (cachedKey && cachedKey.raw === rawKey) return cachedKey.key;
+  let keyBytes: Uint8Array;
+  try {
+    keyBytes = b64urlDecode(rawKey);
+  } catch {
+    return null;
+  }
+  if (keyBytes.length !== 32) return null;
+  const promise = importUnsealKey(keyBytes);
+  cachedKey = { raw: rawKey, key: promise };
+  return promise;
+}
 
 export default {
   async fetch(
@@ -15,20 +39,24 @@ export default {
     const url = new URL(req.url);
     const match = PATH_RE.exec(url.pathname);
     if (!match) return notFound();
+    const blob = match[1]!;
+    if (blob.length > MAX_BLOB_CHARS) return notFound();
 
-    let keyRaw: Uint8Array;
+    let sealed: Uint8Array;
     try {
-      keyRaw = b64urlDecode(env.MANTIS_EDGE_KEY);
+      sealed = b64urlDecode(blob);
     } catch {
       return notFound();
     }
-    if (keyRaw.length !== 32) return notFound();
+    if (!isWellFormedSealed(sealed)) return notFound();
+
+    const keyPromise = getUnsealKey(env.MANTIS_EDGE_KEY);
+    if (!keyPromise) return notFound();
 
     let payload: Payload;
     try {
-      const sealed = b64urlDecode(match[1]!);
-      const plaintext = await unseal(sealed, keyRaw);
-      const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as unknown;
+      const plaintext = await unsealWithKey(sealed, await keyPromise);
+      const parsed = JSON.parse(TEXT_DECODER.decode(plaintext)) as unknown;
       if (!isPayload(parsed)) return notFound();
       payload = parsed;
     } catch {
@@ -159,6 +187,7 @@ function notFound(): Response {
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     },
   });
 }

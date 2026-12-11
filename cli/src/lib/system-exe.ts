@@ -5,6 +5,7 @@ const SYSTEM32_PATHS = {
   schtasks: "schtasks.exe",
   "rundll32.exe": "rundll32.exe",
   "powershell.exe": win32.join("WindowsPowerShell", "v1.0", "powershell.exe"),
+  "clip.exe": "clip.exe",
 } as const;
 
 export type SystemExe = keyof typeof SYSTEM32_PATHS;

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { getSessionApiKey } from "@/lib/session";
+import { isEnabled as isInboxEnabled } from "@/lib/inbox";
 
 export const dynamic = "force-dynamic";
 
@@ -44,16 +45,18 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
               >
                 machine
               </Link>
-              <Link
-                href="/inbox"
-                className="text-neutral-400 no-underline hover:text-neutral-200"
-                title="Catch-all dev inbox: captures notifications when no real destination is configured"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                dev inbox <span aria-hidden="true">↗</span>
-                <span className="sr-only">(opens in new tab)</span>
-              </Link>
+              {session.isAdmin && isInboxEnabled() && (
+                <Link
+                  href="/inbox"
+                  className="text-neutral-400 no-underline hover:text-neutral-200"
+                  title="Catch-all dev inbox: captures notifications when no real destination is configured"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  dev inbox <span aria-hidden="true">↗</span>
+                  <span className="sr-only">(opens in new tab)</span>
+                </Link>
+              )}
               {session.isAdmin && (
                 <Link
                   href="/settings/notifications"

@@ -236,4 +236,22 @@ describe("edge chat alerts stay inside the platform length limits", () => {
       ["Sudo cmd", "`systemctl restart nginx`"],
     ]);
   });
+
+  it("defangs bare http(s) URLs in Discord and Teams untrusted fields", async () => {
+    const headers = {
+      "user-agent": "visit https://phish.example/login or http://evil.test",
+      "x-mantis-user": "https://attacker.example",
+    };
+    const discord = JSON.parse(await fire("discord", headers, "test")) as DiscordBody;
+    const discordText = JSON.stringify(discord.embeds[0]!.fields);
+    expect(discordText).not.toContain("https://phish.example");
+    expect(discordText).not.toContain("http://evil.test");
+    expect(discordText).not.toContain("https://attacker.example");
+    expect(discordText).toContain("https:\u200B//phish.example");
+
+    const teams = JSON.parse(await fire("teams", headers, "test")) as TeamsBody;
+    const teamsText = JSON.stringify(teams.attachments[0]!.content.body[2]!.facts);
+    expect(teamsText).not.toContain("https://phish.example");
+    expect(teamsText).toContain("https:\u200B//phish.example");
+  });
 });

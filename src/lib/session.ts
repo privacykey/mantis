@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
+import { cache } from "react";
 import { db } from "@/db/client";
 import { apiKeys, sessions, type ApiKey } from "@/db/schema";
 import { clientIpFromHeaders, isSecureRequest } from "@/lib/request-info";
@@ -8,6 +9,7 @@ import { clientIpFromHeaders, isSecureRequest } from "@/lib/request-info";
 const COOKIE_NAME = "mantis_session";
 const SESSION_PREFIX = "mantis_sess_";
 const MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const LAST_USED_THROTTLE_MS = 60_000;
 
 function hashToken(plaintext: string): string {
   return createHash("sha256").update(plaintext).digest("hex");
@@ -27,42 +29,56 @@ function mintToken(): { plaintext: string; prefix: string; hash: string } {
   };
 }
 
-/** Authenticated dashboard context. The draft scope cannot authenticate requests. */
-export async function getDashboardSession(): Promise<{ apiKey: ApiKey; draftScope: string } | null> {
-  const jar = await cookies();
-  const value = jar.get(COOKIE_NAME)?.value;
-  if (!value || !isWellFormedSession(value)) return null;
+/** Authenticated dashboard context. Memoized per React server render. */
+export const getDashboardSession = cache(
+  async (): Promise<{ apiKey: ApiKey; draftScope: string } | null> => {
+    const jar = await cookies();
+    const value = jar.get(COOKIE_NAME)?.value;
+    if (!value || !isWellFormedSession(value)) return null;
 
-  const tokenHash = hashToken(value);
-  const [row] = await db
-    .select({ key: apiKeys, sessionId: sessions.id })
-    .from(sessions)
-    .innerJoin(apiKeys, eq(apiKeys.id, sessions.apiKeyId))
-    .where(
-      and(
-        eq(sessions.tokenHash, tokenHash),
-        isNull(sessions.revokedAt),
-        gt(sessions.expiresAt, sql`now()`),
-        isNull(apiKeys.revokedAt),
-      ),
-    )
-    .limit(1);
-  if (!row) return null;
+    const tokenHash = hashToken(value);
+    const [row] = await db
+      .select({
+        key: apiKeys,
+        sessionId: sessions.id,
+        lastUsedAt: sessions.lastUsedAt,
+      })
+      .from(sessions)
+      .innerJoin(apiKeys, eq(apiKeys.id, sessions.apiKeyId))
+      .where(
+        and(
+          eq(sessions.tokenHash, tokenHash),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, sql`now()`),
+          isNull(apiKeys.revokedAt),
+        ),
+      )
+      .limit(1);
+    if (!row) return null;
 
-  // Fire-and-forget last-used touch.
-  void db
-    .update(sessions)
-    .set({ lastUsedAt: sql`now()` })
-    .where(eq(sessions.id, row.sessionId))
-    .catch(() => {});
+    // Throttle fire-and-forget last-used touches to avoid row-lock churn on
+    // rapid dashboard polling and parallel requests.
+    if (
+      !row.lastUsedAt ||
+      Date.now() - row.lastUsedAt.getTime() >= LAST_USED_THROTTLE_MS
+    ) {
+      void db
+        .update(sessions)
+        .set({ lastUsedAt: sql`now()` })
+        .where(eq(sessions.id, row.sessionId))
+        .catch(() => {});
+    }
 
-  return {
-    apiKey: row.key,
-    // Derive this from the validated row identity, never from a credential or
-    // its stored hash. A fresh sign-in gets a different browser draft scope.
-    draftScope: createHash("sha256").update(`mantis:monitor-drafts:v1:${row.sessionId}`).digest("hex"),
-  };
-}
+    return {
+      apiKey: row.key,
+      // Derive this from the validated row identity, never from a credential or
+      // its stored hash. A fresh sign-in gets a different browser draft scope.
+      draftScope: createHash("sha256")
+        .update(`mantis:monitor-drafts:v1:${row.sessionId}`)
+        .digest("hex"),
+    };
+  },
+);
 
 /** Resolves the session cookie to its API key, or null if missing/revoked/expired. */
 export async function getSessionApiKey(): Promise<ApiKey | null> {

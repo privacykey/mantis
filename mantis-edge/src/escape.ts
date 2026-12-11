@@ -14,9 +14,17 @@ export function escapeCode(s: string): string {
   return s.replace(/`/g, "ʼ");
 }
 
-/** Discord / Teams render markdown: backslash-escape metachars that enable masked [label](url) links, mentions and formatting. */
+/** Discord / Teams render markdown: backslash-escape metachars that enable masked [label](url) links, headings, mentions and formatting. */
 export function escapeMarkdown(s: string): string {
-  return s.replace(/[\\`*_~|>[\]()]/g, (c) => `\\${c}`);
+  return s.replace(/[\\`*_~|>[\]()#]/g, (c) => `\\${c}`);
+}
+
+/**
+ * Neutralize bare http(s):// auto-links in chat platforms that linkify plain
+ * text even when markdown metacharacters are escaped.
+ */
+export function defangUrls(s: string): string {
+  return s.replace(/(https?):\/\//gi, "$1:\u200B//");
 }
 
 /**

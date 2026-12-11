@@ -18,6 +18,8 @@ const MAX_REGISTRATION_BODY_BYTES = 8 * 1024;
 // deviceIds for a key, bloating the table and amplifying APNs push fan-out on
 // every hit. A real operator has a handful of devices; 50 is generous.
 const MAX_REGISTRATIONS_PER_KEY = 50;
+const DEVICE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const PUSH_TOKEN_RE = /^[a-fA-F0-9]{32,256}$/;
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -35,6 +37,9 @@ type Ctx = {
 // updates when the key's memo (or anything pass-affecting) changes.
 export async function POST(req: NextRequest, ctx: Ctx) {
   const { deviceId, passTypeId, serial } = await ctx.params;
+  if (!DEVICE_ID_RE.test(deviceId)) {
+    return new NextResponse(null, { status: 400 });
+  }
   const auth = await authenticateWalletRequest(req, passTypeId, serial);
   if (!auth.ok) return new NextResponse(null, { status: auth.status });
 
@@ -44,7 +49,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     const body = (raw ? JSON.parse(raw) : null) as
       | { pushToken?: unknown }
       | null;
-    if (body && typeof body.pushToken === "string" && /^[a-fA-F0-9]+$/.test(body.pushToken)) {
+    if (body && typeof body.pushToken === "string" && PUSH_TOKEN_RE.test(body.pushToken)) {
       pushToken = body.pushToken;
     }
   } catch {
@@ -110,6 +115,9 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 // DELETE = device unregisters (pass was removed from Wallet).
 export async function DELETE(req: NextRequest, ctx: Ctx) {
   const { deviceId, passTypeId, serial } = await ctx.params;
+  if (!DEVICE_ID_RE.test(deviceId)) {
+    return new NextResponse(null, { status: 400 });
+  }
   const auth = await authenticateWalletRequest(req, passTypeId, serial);
   if (!auth.ok) return new NextResponse(null, { status: auth.status });
 
