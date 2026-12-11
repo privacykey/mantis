@@ -1,7 +1,27 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { publicOnlyDecision } from "@/lib/public-only-hosts";
-import { publicPathRewrite } from "@/lib/public-path";
+import { normalizePublicPath, publicPathRewrite } from "@/lib/public-path";
 import { statusPublicId } from "@/lib/status-tag";
+
+const DASHBOARD_CSP = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline'",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+].join("; ");
+
+function isTriggerPath(pathname: string, configuredPublicPath: string | undefined): boolean {
+  if (pathname === "/c" || pathname.startsWith("/c/")) return true;
+  const prefix = normalizePublicPath(configuredPublicPath);
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
 
 // Next.js auto-runs this `proxy` entrypoint (formerly `middleware.ts`, renamed
 // in Next 16 — having both files is a build error) on matching requests. It
@@ -59,7 +79,14 @@ export function proxy(req: NextRequest) {
     return NextResponse.redirect(new URL(redirect, req.nextUrl.origin), 308);
   }
 
-  return NextResponse.next();
+  const res = NextResponse.next();
+  if (!isTriggerPath(pathname, process.env.MANTIS_PUBLIC_PATH)) {
+    res.headers.set("X-Frame-Options", "DENY");
+    if (process.env.NODE_ENV === "production") {
+      res.headers.set("Content-Security-Policy", DASHBOARD_CSP);
+    }
+  }
+  return res;
 }
 
 const STATUS_PREFIX = "/status/";

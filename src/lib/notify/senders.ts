@@ -12,7 +12,14 @@ import { env, keyDashboardUrl, keyUrl } from "@/lib/env";
 import { parseHostContext } from "@/lib/installers/headers";
 import { log } from "@/lib/log";
 import { sanitizeHeaderValue } from "@/lib/sanitize";
-import { clipEscaped, escapeCode, escapeMarkdown, escapeSlack, truncate } from "./escape";
+import {
+  clipEscaped,
+  defangUrls,
+  escapeCode,
+  escapeMarkdown,
+  escapeSlack,
+  truncate,
+} from "./escape";
 import { safePostJson } from "./safe-post";
 import { boundedSmtpUrl } from "./smtp";
 
@@ -160,7 +167,8 @@ export async function sendSlack(ctx: SendContext): Promise<void> {
 export async function sendDiscord(ctx: SendContext): Promise<void> {
   const { key, hit } = ctx;
   const hostCtx = parseHostContext(hit.headers as Record<string, string> | null);
-  const md = (s: string, max: number) => clipEscaped(s, max, escapeMarkdown);
+  const md = (s: string, max: number) =>
+    clipEscaped(defangUrls(s), max, escapeMarkdown);
 
   const fields: Array<{ name: string; value: string; inline?: boolean }> = [
     { name: "IP", value: md(hit.ip ?? "—", VALUE_MAX), inline: true },
@@ -205,7 +213,8 @@ export async function sendDiscord(ctx: SendContext): Promise<void> {
 export async function sendTeams(ctx: SendContext): Promise<void> {
   const { key, hit } = ctx;
   const hostCtx = parseHostContext(hit.headers as Record<string, string> | null);
-  const md = (s: string, max: number) => clipEscaped(s, max, escapeMarkdown);
+  const md = (s: string, max: number) =>
+    clipEscaped(defangUrls(s), max, escapeMarkdown);
 
   const facts: Array<{ title: string; value: string }> = [
     { title: "IP", value: md(hit.ip ?? "—", VALUE_MAX) },

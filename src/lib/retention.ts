@@ -11,11 +11,11 @@ import { consumeRateLimit } from "@/lib/rate-limit";
  *   MANTIS_SESSION_RETENTION_DAYS      — terminated sessions only
  * Unset = retain forever.
  *
- * Two drivers, both roughly hourly: the notify worker loop calls
- * runRetentionSweep() directly, and — for deployments where that worker is off
- * (Vercel, RUN_NOTIFY_WORKER=0) — each authorised /api/cron/notifications call
- * goes through runRetentionSweepIfDue(). With the worker off and no cron
- * scheduled, nothing is ever deleted (instrumentation.ts warns at boot).
+ * Two drivers, both roughly hourly and coordinated via runRetentionSweepIfDue():
+ * the notify worker loop and — for deployments where that worker is off
+ * (Vercel, RUN_NOTIFY_WORKER=0) — each authorised /api/cron/notifications call.
+ * With the worker off and no cron scheduled, nothing is ever deleted
+ * (instrumentation.ts warns at boot).
  *
  * The rate_limits sweep below is the exception: it always runs and is not
  * env-gated. That table is internal operational state (one row per limiter
@@ -81,6 +81,23 @@ function retentionConfig(): {
   };
 }
 
+const DELETE_BATCH_SIZE = 5_000;
+const CATEGORY_BUDGET_MS = 10_000;
+
+async function deleteInBatches(
+  runBatch: () => Promise<number>,
+): Promise<number> {
+  const deadlineMs = Date.now() + CATEGORY_BUDGET_MS;
+  let total = 0;
+  while (true) {
+    const deleted = await runBatch();
+    total += deleted;
+    if (deleted < DELETE_BATCH_SIZE || Date.now() >= deadlineMs) {
+      return total;
+    }
+  }
+}
+
 export async function runRetentionSweep(): Promise<{
   hitsDeleted: number;
   notificationsDeleted: number;
@@ -96,43 +113,15 @@ export async function runRetentionSweep(): Promise<{
   let rateLimitsDeleted = 0;
 
   if (cfg.hitDays !== null) {
-    const res = await db.execute<{ count: string }>(sql`
-      WITH deleted AS (
-        DELETE FROM hits
-        WHERE occurred_at < now() - (${cfg.hitDays}::int * interval '1 day')
-        RETURNING 1
-      )
-      SELECT count(*) AS count FROM deleted
-    `);
-    hitsDeleted = Number(res[0]?.count ?? 0);
-  }
-
-  if (cfg.notificationDays !== null) {
-    const res = await db.execute<{ count: string }>(sql`
-      WITH deleted AS (
-        DELETE FROM notifications
-        WHERE status IN ('succeeded', 'failed', 'aborted')
-          AND updated_at < now() - (${cfg.notificationDays}::int * interval '1 day')
-        RETURNING 1
-      )
-      SELECT count(*) AS count FROM deleted
-    `);
-    notificationsDeleted = Number(res[0]?.count ?? 0);
-  }
-
-  // audit_events has an append-only trigger (migration 0009) that only
-  // allows DELETE when the `mantis.allow_audit_purge` GUC is '1'. The
-  // SET + DELETE must share one transaction so the `local` setting
-  // survives to the DELETE.
-  if (cfg.auditDays !== null) {
-    auditEventsDeleted = await db.transaction(async (tx) => {
-      await tx.execute(
-        sql`SELECT set_config('mantis.allow_audit_purge', '1', true)`,
-      );
-      const res = await tx.execute<{ count: string }>(sql`
+    hitsDeleted = await deleteInBatches(async () => {
+      const res = await db.execute<{ count: string }>(sql`
         WITH deleted AS (
-          DELETE FROM audit_events
-          WHERE occurred_at < now() - (${cfg.auditDays}::int * interval '1 day')
+          DELETE FROM hits
+          WHERE ctid IN (
+            SELECT ctid FROM hits
+            WHERE occurred_at < now() - (${cfg.hitDays}::int * interval '1 day')
+            LIMIT ${DELETE_BATCH_SIZE}
+          )
           RETURNING 1
         )
         SELECT count(*) AS count FROM deleted
@@ -141,34 +130,110 @@ export async function runRetentionSweep(): Promise<{
     });
   }
 
-  // Only purges terminated rows (revoked OR past expires_at). Active
-  // sessions stay; the cookie's expires_at is the actual lifetime gate.
+  if (cfg.notificationDays !== null) {
+    notificationsDeleted = await deleteInBatches(async () => {
+      const res = await db.execute<{ count: string }>(sql`
+        WITH deleted AS (
+          DELETE FROM notifications
+          WHERE ctid IN (
+            SELECT ctid FROM notifications
+            WHERE status IN ('succeeded', 'failed', 'aborted')
+              AND updated_at < now() - (${cfg.notificationDays}::int * interval '1 day')
+            LIMIT ${DELETE_BATCH_SIZE}
+          )
+          RETURNING 1
+        )
+        SELECT count(*) AS count FROM deleted
+      `);
+      return Number(res[0]?.count ?? 0);
+    });
+  }
+
+  // audit_events has an append-only trigger (migration 0000_initial) that only
+  // allows DELETE when the `mantis.allow_audit_purge` GUC is '1'. The
+  // SET + DELETE must share one transaction so the `local` setting
+  // survives to the DELETE.
+  if (cfg.auditDays !== null) {
+    auditEventsDeleted = await deleteInBatches(async () =>
+      db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT set_config('mantis.allow_audit_purge', '1', true)`,
+        );
+        const res = await tx.execute<{ count: string }>(sql`
+          WITH deleted AS (
+            DELETE FROM audit_events
+            WHERE ctid IN (
+              SELECT ctid FROM audit_events
+              WHERE occurred_at < now() - (${cfg.auditDays}::int * interval '1 day')
+              LIMIT ${DELETE_BATCH_SIZE}
+            )
+            RETURNING 1
+          )
+          SELECT count(*) AS count FROM deleted
+        `);
+        return Number(res[0]?.count ?? 0);
+      }),
+    );
+  }
+
+  // Only purges terminated rows (revoked OR past expires_at). Split into two
+  // sargable predicates so Postgres can use sessions_revoked_at_idx and
+  // sessions_active_idx directly without an OR/COALESCE table scan.
   if (cfg.sessionDays !== null) {
-    const res = await db.execute<{ count: string }>(sql`
-      WITH deleted AS (
-        DELETE FROM sessions
-        WHERE (revoked_at IS NOT NULL OR expires_at < now())
-          AND COALESCE(revoked_at, expires_at) < now() - (${cfg.sessionDays}::int * interval '1 day')
-        RETURNING 1
-      )
-      SELECT count(*) AS count FROM deleted
-    `);
-    sessionsDeleted = Number(res[0]?.count ?? 0);
+    const revokedDeleted = await deleteInBatches(async () => {
+      const res = await db.execute<{ count: string }>(sql`
+        WITH deleted AS (
+          DELETE FROM sessions
+          WHERE ctid IN (
+            SELECT ctid FROM sessions
+            WHERE revoked_at IS NOT NULL
+              AND revoked_at < now() - (${cfg.sessionDays}::int * interval '1 day')
+            LIMIT ${DELETE_BATCH_SIZE}
+          )
+          RETURNING 1
+        )
+        SELECT count(*) AS count FROM deleted
+      `);
+      return Number(res[0]?.count ?? 0);
+    });
+    const expiredDeleted = await deleteInBatches(async () => {
+      const res = await db.execute<{ count: string }>(sql`
+        WITH deleted AS (
+          DELETE FROM sessions
+          WHERE ctid IN (
+            SELECT ctid FROM sessions
+            WHERE revoked_at IS NULL
+              AND expires_at < now() - (${cfg.sessionDays}::int * interval '1 day')
+            LIMIT ${DELETE_BATCH_SIZE}
+          )
+          RETURNING 1
+        )
+        SELECT count(*) AS count FROM deleted
+      `);
+      return Number(res[0]?.count ?? 0);
+    });
+    sessionsDeleted = revokedDeleted + expiredDeleted;
   }
 
   // Always-on, unlike the env-gated categories above: drop rate_limits rows
   // whose window elapsed long ago. A plain DELETE is idempotent and safe to
   // run concurrently — overlapping sweeps just delete intersecting row sets.
   {
-    const res = await db.execute<{ count: string }>(sql`
-      WITH deleted AS (
-        DELETE FROM rate_limits
-        WHERE window_start < now() - (${RATE_LIMIT_RETENTION_DAYS}::int * interval '1 day')
-        RETURNING 1
-      )
-      SELECT count(*) AS count FROM deleted
-    `);
-    rateLimitsDeleted = Number(res[0]?.count ?? 0);
+    rateLimitsDeleted = await deleteInBatches(async () => {
+      const res = await db.execute<{ count: string }>(sql`
+        WITH deleted AS (
+          DELETE FROM rate_limits
+          WHERE ctid IN (
+            SELECT ctid FROM rate_limits
+            WHERE window_start < now() - (${RATE_LIMIT_RETENTION_DAYS}::int * interval '1 day')
+            LIMIT ${DELETE_BATCH_SIZE}
+          )
+          RETURNING 1
+        )
+        SELECT count(*) AS count FROM deleted
+      `);
+      return Number(res[0]?.count ?? 0);
+    });
   }
 
   if (

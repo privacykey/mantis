@@ -5,6 +5,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type { NotificationChannel } from "@/db/schema";
 import { audit } from "@/lib/audit";
+import { log } from "@/lib/log";
 import { clientIpFromHeaders } from "@/lib/request-info";
 import { getSessionApiKey } from "@/lib/session";
 import { validateDestination } from "@/lib/notify/channels";
@@ -102,8 +103,9 @@ export async function saveGlobalDestinationsAction(
     previousIds = new Set((await listGlobalDestinations()).map((d) => d.id));
     results = await replaceGlobalDestinations(inputs);
   } catch (err) {
+    log.error({ err }, "failed to save global destinations");
     return {
-      error: err instanceof Error ? err.message : "failed to save destinations",
+      error: "failed to save destinations",
     };
   }
 

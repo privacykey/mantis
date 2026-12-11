@@ -1,45 +1,5 @@
 #!/usr/bin/env node
 import { Command, Help, Option } from "commander";
-import {
-  cloudflareLoginCmd,
-  cloudflareLogoutCmd,
-  cloudflareSetServiceAuthCmd,
-  cloudflareStatusCmd,
-} from "./commands/cloudflare.js";
-import { backupCmd, restoreCmd } from "./commands/backup.js";
-import { bulkCreateCmd } from "./commands/bulk-create.js";
-import { completionCmd } from "./commands/completion.js";
-import { detectCmd } from "./commands/detect.js";
-import { deviceNewCmd, deviceProfilesCmd } from "./commands/device.js";
-import { doctorCmd } from "./commands/doctor.js";
-import {
-  addDestinationCmd,
-  listDestinationsCmd,
-  rmDestinationCmd,
-} from "./commands/destinations.js";
-import { downloadCmd } from "./commands/download.js";
-import {
-  deleteKeyCmd as edgeDeleteKeyCmd,
-  deployCmd as edgeDeployCmd,
-  installCmd as edgeInstallCmd,
-  keygenCmd as edgeKeygenCmd,
-  mintCmd as edgeMintCmd,
-  setKeyCmd as edgeSetKeyCmd,
-} from "./commands/edge.js";
-import { edgeDeviceCmd } from "./commands/edge-device.js";
-import { hitsCmd } from "./commands/hits.js";
-import { installCmd } from "./commands/install.js";
-import { listCmd } from "./commands/list.js";
-import { monitorCmd } from "./commands/monitor.js";
-import { resetCmd } from "./commands/reset.js";
-import { loginCmd } from "./commands/login.js";
-import { logoutCmd } from "./commands/logout.js";
-import { newCmd } from "./commands/new.js";
-import { rmCmd } from "./commands/rm.js";
-import { showCmd } from "./commands/show.js";
-import { disableCmd, enableCmd } from "./commands/toggle.js";
-import { watchCmd } from "./commands/watch.js";
-import { whoamiCmd } from "./commands/whoami.js";
 import { CLI_VERSION } from "./version.js";
 import { type CliDefaults, getDefaults, readConfig } from "./lib/config.js";
 import { setRedactWebhooks } from "./lib/destination-format.js";
@@ -289,6 +249,7 @@ program
   )
   .option("--no-switch", "save the profile but don't switch the current profile to it")
   .action(async (opts, cmd: Command) => {
+    const { loginCmd } = await import("./commands/login.js");
     const globals = cmd.parent!.opts<GlobalRaw>();
     await loginCmd({
       url: opts.url ?? globals.baseUrl,
@@ -304,6 +265,7 @@ program
   .description("remove a profile; clear server credentials when no profiles share its URL")
   .option("--all", "clear all profiles and the config file")
   .action(async (opts, cmd: Command) => {
+    const { logoutCmd } = await import("./commands/logout.js");
     const globals = cmd.parent!.opts<GlobalRaw>();
     await logoutCmd({ profile: globals.profile, all: !!opts.all });
   });
@@ -341,6 +303,7 @@ program
       passphraseStdin?: boolean;
       passphraseEnv?: string;
     }) => {
+      const { backupCmd } = await import("./commands/backup.js");
       await backupCmd({
         out: opts.out,
         profile: opts.only,
@@ -373,6 +336,7 @@ program
     "read the passphrase from the named environment variable",
   )
   .action(async (file: string, opts) => {
+    const { restoreCmd } = await import("./commands/backup.js");
     await restoreCmd(file, opts);
   });
 
@@ -380,6 +344,7 @@ program
   .command("whoami")
   .description("show current profile: server, key prefix, Cloudflare Access state, edge worker")
   .action(async (_opts, cmd: Command) => {
+    const { whoamiCmd } = await import("./commands/whoami.js");
     const globals = cmd.parent!.opts<GlobalRaw>();
     await whoamiCmd({ profile: globals.profile });
   });
@@ -389,6 +354,7 @@ program
   .description("check CLI config, server health, auth, and split public/private hosts")
   .option("--public-url <url>", "public trigger base URL to verify (auto-detected when a key exists)")
   .action(async (opts, cmd: Command) => {
+    const { doctorCmd } = await import("./commands/doctor.js");
     await doctorCmd(withGlobals(cmd.parent!, opts));
   });
 
@@ -408,6 +374,7 @@ program
     "also walk $HOME for files containing mantis/canarytokens.*/canary.tools patterns (slow)",
   )
   .action(async (opts) => {
+    const { detectCmd } = await import("./commands/detect.js");
     await detectCmd(opts);
   });
 
@@ -498,6 +465,7 @@ cloudflare
     "Cloudflare Access application URL (defaults to your mantis base URL)",
   )
   .action(async (opts) => {
+    const { cloudflareLoginCmd } = await import("./commands/cloudflare.js");
     await cloudflareLoginCmd({ ...opts, ...cloudflareTarget() });
   });
 
@@ -505,6 +473,7 @@ cloudflare
   .command("logout")
   .description("clear cached Cloudflare Access credentials")
   .action(async () => {
+    const { cloudflareLogoutCmd } = await import("./commands/cloudflare.js");
     await cloudflareLogoutCmd(cloudflareTarget());
   });
 
@@ -520,6 +489,9 @@ cloudflare
     "read the client secret from stdin instead of prompting (leak-free for CI)",
   )
   .action(async (opts) => {
+    const { cloudflareSetServiceAuthCmd } = await import(
+      "./commands/cloudflare.js"
+    );
     await cloudflareSetServiceAuthCmd({ ...opts, ...cloudflareTarget() });
   });
 
@@ -527,6 +499,7 @@ cloudflare
   .command("status")
   .description("show Cloudflare Access auth state")
   .action(async () => {
+    const { cloudflareStatusCmd } = await import("./commands/cloudflare.js");
     await cloudflareStatusCmd(cloudflareTarget());
   });
 
@@ -538,6 +511,7 @@ device
   .command("profiles")
   .description("list the alarms each OS profile would mint")
   .action(async () => {
+    const { deviceProfilesCmd } = await import("./commands/device.js");
     await deviceProfilesCmd(withGlobals(program, {}));
   });
 
@@ -566,6 +540,7 @@ device
   .option("-y, --yes", "skip the --install confirmation")
   .option("--dry-run", "show what would be minted, and mint nothing")
   .action(async (opts) => {
+    const { deviceNewCmd } = await import("./commands/device.js");
     await deviceNewCmd(withGlobals(program, opts));
   });
 
@@ -576,8 +551,9 @@ const edge = program
 edge
   .command("keygen")
   .description("generate a 32-byte AES key for a mantis-edge worker (prints to stdout)")
-  .action(() => {
-    edgeKeygenCmd();
+  .action(async () => {
+    const { keygenCmd } = await import("./commands/edge.js");
+    keygenCmd();
   });
 
 edge
@@ -600,7 +576,8 @@ edge
       wranglerArgs: string[],
       opts: { dir?: string; setKey?: boolean },
     ) => {
-      await edgeDeployCmd({
+      const { deployCmd } = await import("./commands/edge.js");
+      await deployCmd({
         dir: opts.dir,
         setKey: opts.setKey,
         args: wranglerArgs,
@@ -629,7 +606,8 @@ edge
       keyArg: string | undefined,
       opts: { worker?: string; keyStdin?: boolean },
     ) => {
-      await edgeSetKeyCmd({
+      const { setKeyCmd } = await import("./commands/edge.js");
+      await setKeyCmd({
         worker: opts.worker ?? workerArg,
         key: keyArg,
         keyStdin: opts.keyStdin,
@@ -641,8 +619,9 @@ edge
   .command("delete-key")
   .description("remove a stored edge key for a worker URL")
   .option("--worker <url>", "worker base URL")
-  .action((opts) => {
-    edgeDeleteKeyCmd(opts);
+  .action(async (opts) => {
+    const { deleteKeyCmd } = await import("./commands/edge.js");
+    deleteKeyCmd(opts);
   });
 
 edge
@@ -698,8 +677,9 @@ edge
       },
       cmd: Command,
     ) => {
+      const { mintCmd } = await import("./commands/edge.js");
       const globals = cmd.parent!.parent!.opts<GlobalRaw>();
-      await edgeMintCmd({
+      await mintCmd({
         ...opts,
         key: opts.edgeKey,
         profile: globals.profile,
@@ -767,6 +747,7 @@ edge
       },
       cmd: Command,
     ) => {
+      const { edgeDeviceCmd } = await import("./commands/edge-device.js");
       const globals = cmd.parent!.parent!.opts<GlobalRaw>();
       await edgeDeviceCmd({
         ...opts,
@@ -827,6 +808,7 @@ edge
         memo?: string;
       },
     ) => {
+      const { installCmd: edgeInstallCmd } = await import("./commands/edge.js");
       if (!opts.type) {
         // commander shows a friendly error already, but be explicit
         await edgeInstallCmd(url, {
@@ -898,6 +880,7 @@ program
     "expected hostname (required for `--install js-clone-detector`)",
   )
   .action(async (memo: string | undefined, opts, cmd: Command) => {
+    const { newCmd } = await import("./commands/new.js");
     await newCmd(memo, withGlobals(cmd.parent!, opts));
   });
 
@@ -930,6 +913,7 @@ program
   .option("--fail-fast", "stop after the first row-level failure")
   .option("--dry-run", "validate rows and write the output CSV without creating keys")
   .action(async (opts, cmd: Command) => {
+    const { bulkCreateCmd } = await import("./commands/bulk-create.js");
     await bulkCreateCmd(withGlobals(cmd.parent!, opts));
   });
 
@@ -963,6 +947,7 @@ program
   .option("--ovpn <file>", "save an OpenVPN profile to this path")
   .option("--rdp <file>", "save a Remote Desktop profile to this path")
   .action(async (id: string, opts, cmd: Command) => {
+    const { downloadCmd } = await import("./commands/download.js");
     await downloadCmd(id, withGlobals(cmd.parent!, opts));
   });
 
@@ -978,6 +963,7 @@ program
   // value-taking window size here (avoids a silent muscle-memory hazard).
   .option("--window <seconds>", "window size in seconds (used with --mode window)")
   .action(async (id: string, opts, cmd: Command) => {
+    const { monitorCmd } = await import("./commands/monitor.js");
     await monitorCmd(id, withGlobals(cmd.parent!, opts));
   });
 
@@ -986,6 +972,7 @@ program
   .description("reset a key's tripped monitor state (latch mode)")
   .argument("<id>", "key UUID, prefix (≥4 hex), or `last`")
   .action(async (id: string, opts, cmd: Command) => {
+    const { resetCmd } = await import("./commands/reset.js");
     await resetCmd(id, withGlobals(cmd.parent!, opts));
   });
 
@@ -1045,6 +1032,7 @@ program
     "wrap shell/shell-sudo installers in `if [[ -n $SSH_CONNECTION ]]; then ... fi` so they only fire for SSH-originated shells",
   )
   .action(async (id: string, opts, cmd: Command) => {
+    const { installCmd } = await import("./commands/install.js");
     await installCmd(id, withGlobals(cmd.parent!, opts));
   });
 
@@ -1057,6 +1045,7 @@ program
   .option("--id-only", "print only key UUIDs")
   .option("--url-only", "print only trigger URLs")
   .action(async (opts, cmd: Command) => {
+    const { listCmd } = await import("./commands/list.js");
     await listCmd(withGlobals(cmd.parent!, opts));
   });
 
@@ -1069,6 +1058,7 @@ program
   .option("--id-only", "print only the key UUID")
   .option("--url-only", "print only the trigger URL")
   .action(async (id: string, opts, cmd: Command) => {
+    const { showCmd } = await import("./commands/show.js");
     await showCmd(id, withGlobals(cmd.parent!, opts));
   });
 
@@ -1082,6 +1072,7 @@ program
   )
   .option("-y, --yes", "skip confirmation")
   .action(async (ids: string[], opts, cmd: Command) => {
+    const { rmCmd } = await import("./commands/rm.js");
     await rmCmd(ids, withGlobals(cmd.parent!, opts));
   });
 
@@ -1090,6 +1081,7 @@ program
   .description("disable one or more keys (preserves history)")
   .argument("<id...>", "key UUID(s), prefix (≥4 hex), or `last`")
   .action(async (ids: string[], opts, cmd: Command) => {
+    const { disableCmd } = await import("./commands/toggle.js");
     await disableCmd(ids, withGlobals(cmd.parent!, opts));
   });
 
@@ -1098,6 +1090,7 @@ program
   .description("re-enable one or more disabled keys")
   .argument("<id...>", "key UUID(s), prefix (≥4 hex), or `last`")
   .action(async (ids: string[], opts, cmd: Command) => {
+    const { enableCmd } = await import("./commands/toggle.js");
     await enableCmd(ids, withGlobals(cmd.parent!, opts));
   });
 
@@ -1112,6 +1105,7 @@ destinations
   .description("list configured destinations for a key")
   .argument("<key-id>", "key UUID, prefix, or `last`")
   .action(async (keyId: string, opts, cmd: Command) => {
+    const { listDestinationsCmd } = await import("./commands/destinations.js");
     await listDestinationsCmd(keyId, withGlobals(cmd.parent!.parent!, opts));
   });
 
@@ -1134,6 +1128,7 @@ destinations
     opts,
     cmd: Command,
   ) => {
+    const { addDestinationCmd } = await import("./commands/destinations.js");
     await addDestinationCmd(
       keyId,
       channel,
@@ -1149,6 +1144,7 @@ destinations
   .argument("<key-id>", "key UUID, prefix, or `last`")
   .argument("<destination-id>", "destination UUID or unique prefix")
   .action(async (keyId: string, destId: string, opts, cmd: Command) => {
+    const { rmDestinationCmd } = await import("./commands/destinations.js");
     await rmDestinationCmd(keyId, destId, withGlobals(cmd.parent!.parent!, opts));
   });
 
@@ -1220,6 +1216,7 @@ program
   .option("-f, --follow", "stream new hits as they arrive (ctrl-c to stop)")
   .option("-i, --interval <seconds>", "poll interval when --follow (default: 3)", "3")
   .action(async (id: string, opts, cmd: Command) => {
+    const { hitsCmd } = await import("./commands/hits.js");
     await hitsCmd(id, withGlobals(cmd.parent!, opts));
   });
 
@@ -1230,6 +1227,7 @@ program
   .option("--id <id>", "(deprecated) watch a single key — use the positional <id> instead")
   .option("-i, --interval <seconds>", "poll interval in seconds", "5")
   .action(async (id: string | undefined, opts, cmd: Command) => {
+    const { watchCmd } = await import("./commands/watch.js");
     await watchCmd({ ...withGlobals(cmd.parent!, opts), id: id ?? opts.id });
   });
 
@@ -1237,7 +1235,8 @@ program
   .command("completion")
   .description("print shell completion script")
   .argument("<shell>", "bash, zsh, or fish")
-  .action((shell: string) => {
+  .action(async (shell: string) => {
+    const { completionCmd } = await import("./commands/completion.js");
     completionCmd(shell);
   });
 

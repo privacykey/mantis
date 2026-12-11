@@ -59,8 +59,27 @@ describe("E2E-06 dev inbox auth gate", () => {
     expect(del.status).toBe(401);
   });
 
-  it("an authenticated operator can read then clear the buffer", async () => {
-    const op = await seedApiKey();
+  it("non-admin API keys are rejected with 403 on read and clear", async () => {
+    const nonAdmin = await seedApiKey();
+    capture();
+
+    const get = await inboxGet(
+      buildJsonRequest("/api/inbox", { bearer: nonAdmin.plaintext }),
+    );
+    expect(get.status).toBe(403);
+    expect(await get.text()).not.toContain(SECRET);
+
+    const del = await inboxDelete(
+      buildJsonRequest("/api/inbox", {
+        method: "DELETE",
+        bearer: nonAdmin.plaintext,
+      }),
+    );
+    expect(del.status).toBe(403);
+  });
+
+  it("an authenticated admin can read then clear the buffer", async () => {
+    const op = await seedApiKey({ admin: true });
     capture();
 
     const get = await inboxGet(
@@ -116,7 +135,7 @@ describe("E2E-06 dev inbox auth gate", () => {
     );
     expect(hook.status).toBe(200);
 
-    const reader = await seedApiKey(); // non-admin, full scope
+    const reader = await seedApiKey({ admin: true });
     const res = await inboxGet(
       buildJsonRequest("/api/inbox", { bearer: reader.plaintext }),
     );
@@ -141,7 +160,7 @@ describe("E2E-06 dev inbox auth gate", () => {
 
   it("all inbox surfaces 404 when the feature flag is off — even with a valid key", async () => {
     delete process.env.ENABLE_DEV_INBOX;
-    const op = await seedApiKey();
+    const op = await seedApiKey({ admin: true });
     capture();
 
     const get = await inboxGet(

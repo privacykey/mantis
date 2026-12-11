@@ -15,3 +15,19 @@ it("--all drains more than 1000 keys without duplicates", async () => {
   expect(ids).toHaveLength(1201);
   expect(new Set(ids).size).toBe(1201);
 });
+
+it("--all stops cleanly if a buggy server repeats the same cursor", async () => {
+  const output: string[] = [];
+  let calls = 0;
+  vi.spyOn(process.stdout, "write").mockImplementation((x) => { output.push(String(x)); return true; });
+  vi.stubGlobal("fetch", async () => {
+    calls++;
+    return Response.json({
+      data: [{ id: `key-${calls}` }],
+      next_cursor: "stuck-cursor",
+    });
+  });
+  await listCmd({ baseUrl: "https://mantis.example.com", key: "fake", all: true, idOnly: true });
+  expect(calls).toBe(2);
+  expect(output.join("").trim().split("\n")).toEqual(["key-1", "key-2"]);
+});

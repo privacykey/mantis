@@ -52,4 +52,32 @@ describe("encrypted edge URL handling", () => {
     expect(res.status).toBe(200);
     expect(fetch).toHaveBeenCalledOnce();
   });
+
+  it("accepts standard padded base64 and trailing whitespace in MANTIS_EDGE_KEY", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+    const stdB64 = `${Buffer.from(key).toString("base64")}\n`;
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p) } as unknown as ExecutionContext;
+    const res = await worker.fetch(
+      await request({ w: "https://hooks.example.com/test" }),
+      { MANTIS_EDGE_KEY: stdB64 },
+      ctx,
+    );
+    await Promise.all(pending);
+    expect(res.status).toBe(200);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("logs an error when MANTIS_EDGE_KEY is unusable", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p) } as unknown as ExecutionContext;
+    const res = await worker.fetch(
+      await request({ w: "https://hooks.example.com/test" }),
+      { MANTIS_EDGE_KEY: "not-valid-key!!!" },
+      ctx,
+    );
+    expect(res.status).toBe(404);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining("MANTIS_EDGE_KEY"));
+  });
 });

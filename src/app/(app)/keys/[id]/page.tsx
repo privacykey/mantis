@@ -43,10 +43,12 @@ export default async function KeyDetailPage({ params }: Props) {
   if (!key || !canAccessKey(session, key)) notFound();
 
   const url = keyUrl(key.publicId);
-  const monitorState = await computeMonitorState(key);
   const disabled = key.disabledAt !== null;
-  const destinations = await listDestinations(key.id);
-  const applePassEnabled = await isApplePassEnabled();
+  const [monitorState, destinations, applePassEnabled] = await Promise.all([
+    computeMonitorState(key),
+    listDestinations(key.id),
+    isApplePassEnabled(),
+  ]);
 
   return (
     <div>
@@ -187,7 +189,7 @@ export default async function KeyDetailPage({ params }: Props) {
           )}
           <div className="mt-3 pt-3 border-t border-neutral-900">
             <DestinationsEditor
-              key={destinations.map((d) => `${d.id}:${d.channel}:${d.target}`).join("|")}
+              key={key.id}
               keyId={key.id}
               initial={destinations.map((d) => ({ id: d.id, channel: d.channel, target: d.target }))}
             />
@@ -222,7 +224,7 @@ export default async function KeyDetailPage({ params }: Props) {
           </p>
           <div className="mt-3 pt-3 border-t border-neutral-900">
             <SelfOriginsEditor
-              key={key.selfOrigins.join("|")}
+              key={key.id}
               keyId={key.id}
               initial={key.selfOrigins}
             />

@@ -204,4 +204,34 @@ describe("neighbor presence", () => {
     const arp = parseArp("? (192.168.1.50) at aa:bb:cc:dd:ee:ff on en0 ifscope [ethernet]");
     assert.equal(await isDevicePresent({ ip: "192.168.1.50", interface: "en1" }, arp), false);
   });
+
+  it("isolates invalid watcher regex, warns on bad config, and reports non-ok tick result", async () => {
+    const goodLog = join(dir, "good.log");
+    await writeFile(goodLog, "");
+    const urls = [];
+    const warnings = [];
+    console.error = (...args) => warnings.push(args.join(" "));
+    globalThis.fetch = async (url) => { urls.push(url); return new Response(null, { status: 204 }); };
+
+    const config = {
+      devices: [
+        { name: "bad-ip", ip: "-f 127.0.0.1", ping: true, mantis_url: "https://mantis.example/c/a" },
+        { name: "bad-url", ip: "192.168.1.99", mantis_url: "file:///etc/passwd", allowed: [{ start: "00:00", end: "00:00", days: [] }] },
+      ],
+      log_watchers: [
+        { name: "bad-regex", path: goodLog, pattern: "[unclosed", mantis_url: "https://mantis.example/c/bad" },
+        { name: "good-watcher", path: goodLog, pattern: "alert", mantis_url: "https://mantis.example/c/good" },
+      ],
+    };
+    const neighbors = parseIpNeighText("192.168.1.99 dev br0 lladdr aa:bb:cc:dd:ee:99 REACHABLE");
+    const state = createState();
+    const first = await tick(config, state, { ...opts, neighbors });
+    assert.equal(first.ok, false);
+    await appendFile(goodLog, "alert triggered\n");
+    const second = await tick(config, state, { ...opts, neighbors });
+    assert.equal(second.ok, false);
+    assert.deepEqual(urls, ["https://mantis.example/c/good"]);
+    assert.ok(warnings.some((w) => w.includes("invalid ping target")));
+    assert.ok(warnings.some((w) => w.includes("non-HTTP(S) mantis_url")));
+  });
 });

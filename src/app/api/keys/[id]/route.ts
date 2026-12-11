@@ -170,8 +170,9 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   let destResults: ReturnType<typeof serializeResult>[] | null = null;
   if (input.destinations !== undefined) {
     const results = await replaceDestinations(updated, input.destinations);
-    // Plaintext-secret reveal — only response shape that does this.
-    destResults = results.map((r) => serializeResult(r, { reveal: true }));
+    // Only reveal plaintext signing secrets for newly created destinations;
+    // carried-over rows keep their existing secret opaque unless explicitly rotated.
+    destResults = results.map((r) => serializeResult(r, { reveal: !r.carried }));
     await audit({
       type: "destinations.replaced",
       actorApiKeyId: auth.key.id,
@@ -202,6 +203,9 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
 
   return NextResponse.json(
     destResults !== null ? { ...payload, destinations: destResults } : payload,
+    destResults !== null
+      ? { headers: { "Cache-Control": "no-store" } }
+      : undefined,
   );
 }
 

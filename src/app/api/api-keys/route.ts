@@ -165,6 +165,6 @@ export async function POST(req: NextRequest) {
       key: minted.plaintext,
       warning: "store this key now — it will not be shown again",
     },
-    { status: 201 },
+    { status: 201, headers: { "Cache-Control": "no-store" } },
   );
 }

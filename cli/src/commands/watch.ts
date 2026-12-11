@@ -6,6 +6,23 @@ import { HitTail } from "../lib/hit-anchor.js";
 import { resolveKeyRef } from "../lib/resolve.js";
 import { withClient, type GlobalOpts } from "../lib/runner.js";
 
+const MAX_PAGES = 1000;
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export type WatchOpts = GlobalOpts & {
   interval?: string;
   id?: string;
@@ -30,25 +47,29 @@ export async function watchCmd(opts: WatchOpts): Promise<void> {
     // repeats.
     const tail = new HitTail(prime);
 
-    const tick = async () => {
-      try {
-        const hits = await fetchSince(client, tail.since(), keyId);
-        for (const hit of tail.accept(hits)) print(hit);
-      } catch (err) {
-        process.stderr.write(
-          c.red(`watch error: ${safeText(err instanceof Error ? err.message : String(err))}\n`),
-        );
-      }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onInterrupt = () => {
+      controller.abort();
+      process.stderr.write("\n");
     };
-
-    const timer = setInterval(tick, intervalMs);
-    await new Promise<void>((resolve) => {
-      process.on("SIGINT", () => {
-        clearInterval(timer);
-        process.stderr.write("\n");
-        resolve();
-      });
-    });
+    process.on("SIGINT", onInterrupt);
+    try {
+      while (!signal.aborted) {
+        await abortableDelay(intervalMs, signal);
+        if (signal.aborted) break;
+        try {
+          const hits = await fetchSince(client, tail.since(), keyId);
+          for (const hit of tail.accept(hits)) print(hit);
+        } catch (err) {
+          process.stderr.write(
+            c.red(`watch error: ${safeText(err instanceof Error ? err.message : String(err))}\n`),
+          );
+        }
+      }
+    } finally {
+      process.off("SIGINT", onInterrupt);
+    }
   });
 }
 
@@ -59,7 +80,8 @@ async function fetchSince(
 ): Promise<RecentHit[]> {
   const out: RecentHit[] = [];
   let cursor: string | undefined;
-  do {
+  const seenCursors = new Set<string>();
+  for (let pageCount = 0; pageCount < MAX_PAGES; pageCount++) {
     const page = await client.listRecentHits({
       ...(keyId ? { key_id: keyId } : {}),
       since,
@@ -67,8 +89,11 @@ async function fetchSince(
       limit: 500,
     });
     out.push(...page.data);
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor);
+    const next = page.next_cursor ?? undefined;
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
+    cursor = next;
+  }
   return out;
 }
 

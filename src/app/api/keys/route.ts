@@ -416,7 +416,7 @@ export async function POST(req: NextRequest) {
       // Plaintext-secret reveal — only response shape that exposes it.
       destinations: results.map((r) => serializeResult(r, { reveal: true })),
     },
-    { status: 201 },
+    { status: 201, headers: { "Cache-Control": "no-store" } },
   );
 }
 

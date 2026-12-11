@@ -32,7 +32,7 @@ export async function openCmd(
       }
     }
 
-    const launched = launchBrowser(target);
+    const launched = await launchBrowser(target);
     emit(
       () => {
         if (launched) {
@@ -50,7 +50,7 @@ export async function openCmd(
   });
 }
 
-function launchBrowser(rawUrl: string): boolean {
+function launchBrowser(rawUrl: string): Promise<boolean> {
   // Hard-validate before shelling out. spawn() with an args array doesn't
   // invoke a POSIX shell, but on Windows `cmd.exe /c start ...` re-parses
   // its command line through cmd.exe's own parser, where `&`, `|`, `>`,
@@ -64,10 +64,10 @@ function launchBrowser(rawUrl: string): boolean {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return false;
+    return Promise.resolve(false);
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return false;
+    return Promise.resolve(false);
   }
   const url = parsed.toString();
 
@@ -84,11 +84,22 @@ function launchBrowser(rawUrl: string): boolean {
     cmd = "xdg-open";
     args = [url];
   }
-  try {
-    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    try {
+      const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+      child.once("error", () => finish(false));
+      child.once("spawn", () => {
+        child.unref();
+        finish(true);
+      });
+    } catch {
+      finish(false);
+    }
+  });
 }

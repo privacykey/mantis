@@ -9,7 +9,7 @@ vi.mock("@/lib/log", () => ({
 }));
 
 import { POST as createKey } from "@/app/api/keys/route";
-import { GET as getKey } from "@/app/api/keys/[id]/route";
+import { GET as getKey, PATCH as patchKey } from "@/app/api/keys/[id]/route";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { notificationDestinations } from "@/db/schema";
@@ -46,6 +46,7 @@ describe("E2E-09 webhook secret sealed at rest, revealed only on create", () => 
       }),
     );
     expect(createRes.status).toBe(201);
+    expect(createRes.headers.get("cache-control")).toBe("no-store");
     const created = (await createRes.json()) as CreateBody;
     const plaintext = created.destinations[0]!.signing_secret;
     expect(typeof plaintext).toBe("string");
@@ -76,5 +77,35 @@ describe("E2E-09 webhook secret sealed at rest, revealed only on create", () => 
     expect(read.destinations[0]!.signing_secret).toBeNull();
     const expectedFp = `${plaintext!.slice(0, 4)}…${plaintext!.slice(-4)}`;
     expect(read.destinations[0]!.signing_secret_fingerprint).toBe(expectedFp);
+
+    // On PATCH: carried-over destination stays opaque; only newly added webhook
+    // destination reveals its plaintext signing secret (and carries no-store).
+    const patchRes = await patchKey(
+      buildJsonRequest(`/api/keys/${created.id}`, {
+        method: "PATCH",
+        bearer: op.plaintext,
+        body: {
+          destinations: [
+            { channel: "webhook", target: "http://127.0.0.1:9/hook" },
+            { channel: "webhook", target: "http://127.0.0.1:9/hook-2" },
+          ],
+        },
+      }),
+      ctxParams({ id: created.id }),
+    );
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.headers.get("cache-control")).toBe("no-store");
+    const patched = (await patchRes.json()) as {
+      destinations: { target: string; signing_secret: string | null }[];
+    };
+    const carried = patched.destinations.find(
+      (d) => d.target === "http://127.0.0.1:9/hook",
+    );
+    const added = patched.destinations.find(
+      (d) => d.target === "http://127.0.0.1:9/hook-2",
+    );
+    expect(carried?.signing_secret).toBeNull();
+    expect(typeof added?.signing_secret).toBe("string");
+    expect(added!.signing_secret!.length).toBeGreaterThan(10);
   });
 });

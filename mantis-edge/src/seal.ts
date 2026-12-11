@@ -2,6 +2,21 @@ const VERSION = 0x01;
 const NONCE_LEN = 12;
 const TAG_LEN = 16;
 const MIN_LEN = 1 + NONCE_LEN + TAG_LEN;
+const B64URL_RE = /^[A-Za-z0-9_-]*$/;
+
+export function isWellFormedSealed(sealed: Uint8Array): boolean {
+  return sealed.length >= MIN_LEN && sealed[0] === VERSION;
+}
+
+export async function importUnsealKey(keyRaw: Uint8Array): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    "raw",
+    keyRaw as BufferSource,
+    { name: "AES-GCM" },
+    false,
+    ["decrypt"],
+  );
+}
 
 export async function seal(
   plaintext: Uint8Array,
@@ -29,9 +44,9 @@ export async function seal(
   return out;
 }
 
-export async function unseal(
+export async function unsealWithKey(
   sealed: Uint8Array,
-  keyRaw: Uint8Array,
+  key: CryptoKey,
 ): Promise<Uint8Array> {
   if (sealed.length < MIN_LEN) throw new Error("too short");
   if (sealed[0] !== VERSION) throw new Error("bad version");
@@ -39,19 +54,22 @@ export async function unseal(
   // ArrayBuffer, not ArrayBufferLike — Web Crypto's BufferSource demands that.
   const nonce = sealed.slice(1, 1 + NONCE_LEN);
   const ct = sealed.slice(1 + NONCE_LEN);
-  const key = await crypto.subtle.importKey(
-    "raw",
-    keyRaw as BufferSource,
-    { name: "AES-GCM" },
-    false,
-    ["decrypt"],
-  );
   const pt = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: nonce },
     key,
     ct as BufferSource,
   );
   return new Uint8Array(pt);
+}
+
+export async function unseal(
+  sealed: Uint8Array,
+  keyRaw: Uint8Array,
+): Promise<Uint8Array> {
+  if (sealed.length < MIN_LEN) throw new Error("too short");
+  if (sealed[0] !== VERSION) throw new Error("bad version");
+  const key = await importUnsealKey(keyRaw);
+  return unsealWithKey(sealed, key);
 }
 
 export function b64urlEncode(bytes: Uint8Array): string {
@@ -61,6 +79,9 @@ export function b64urlEncode(bytes: Uint8Array): string {
 }
 
 export function b64urlDecode(str: string): Uint8Array {
+  if (!B64URL_RE.test(str) || str.length % 4 === 1) {
+    throw new Error("invalid base64url");
+  }
   const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
   const pad = (4 - (b64.length % 4)) % 4;
   const bin = atob(b64 + "=".repeat(pad));

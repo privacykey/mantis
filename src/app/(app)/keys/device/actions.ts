@@ -1,10 +1,12 @@
 "use server";
 
 import { inArray } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db } from "@/db/client";
 import { keys } from "@/db/schema";
 import { audit } from "@/lib/audit";
+import { log } from "@/lib/log";
 import { clientIpFromHeaders } from "@/lib/request-info";
 import {
   deviceExternalId,
@@ -31,6 +33,8 @@ export type DeviceState = {
     created: boolean;
   }>;
 };
+
+class DeviceOwnershipError extends Error {}
 
 export async function deviceCreateAction(
   _prev: DeviceState,
@@ -90,7 +94,9 @@ export async function deviceCreateAction(
         const row = byExternalId.get(externalIds[i]!);
         if (!row || row.createdByApiKeyId !== session.id) {
           if (row) denied = { keyId: row.id, externalId: externalIds[i]! };
-          throw new Error(`"${device}" is already in use by another account on this instance — pick a different device name.`);
+          throw new DeviceOwnershipError(
+            `"${device}" is already in use by another account on this instance — pick a different device name.`,
+          );
         }
         return {
           id: row.id, publicId: row.publicId, memo: row.memo,
@@ -116,6 +122,7 @@ export async function deviceCreateAction(
         ip,
       });
     }
+    revalidatePath("/keys");
     return { device, os, minted };
   } catch (err) {
     const refused = denied as { keyId: string; externalId: string } | null;
@@ -130,8 +137,14 @@ export async function deviceCreateAction(
         ip,
       });
     }
+    if (!(err instanceof DeviceOwnershipError)) {
+      log.error({ err }, "device key creation failed");
+    }
     return {
-      error: err instanceof Error ? err.message : "failed to create keys",
+      error:
+        err instanceof DeviceOwnershipError
+          ? err.message
+          : "failed to create keys",
       os,
       device,
     };

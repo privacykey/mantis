@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { setSelfOriginsAction, type SelfOriginsActionState } from "../actions";
 
@@ -8,17 +8,31 @@ export function SelfOriginsEditor({ keyId, initial }: { keyId: string; initial: 
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(initial.join("\n"));
   const [dirty, setDirty] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const dirtyRef = useRef(false);
   const [state, formAction] = useActionState<SelfOriginsActionState, FormData>(
     setSelfOriginsAction,
     {},
   );
   useEffect(() => {
-    if (state.saved || state.error) setDirty(false);
+    if (state.saved) {
+      dirtyRef.current = false;
+      setDirty(false);
+      setShowFeedback(true);
+    } else if (state.error) {
+      // Keep dirty=true so a failed save never overwrites the user's edits.
+      setShowFeedback(true);
+    }
   }, [state]);
+  useEffect(() => {
+    if (!dirtyRef.current) setValue(initial.join("\n"));
+  }, [initial]);
 
   const startEditing = () => {
     setValue(initial.join("\n"));
+    dirtyRef.current = false;
     setDirty(false);
+    setShowFeedback(false);
     setEditing(true);
   };
 
@@ -40,14 +54,16 @@ export function SelfOriginsEditor({ keyId, initial }: { keyId: string; initial: 
           rows={3}
           value={value}
           onChange={(e) => {
+            dirtyRef.current = true;
             setDirty(true);
+            setShowFeedback(false);
             setValue(e.target.value);
           }}
           className="block mt-1 w-full bg-neutral-900 border border-neutral-800 rounded px-2 py-1.5 text-neutral-100 font-mono"
         />
       </label>
-      {state.error && !dirty && <p role="alert" className="text-xs text-red-400">{state.error}</p>}
-      {state.saved && !dirty && <p role="status" className="text-xs text-emerald-400">Origins saved.</p>}
+      {state.error && showFeedback && <p role="alert" className="text-xs text-red-400">{state.error}</p>}
+      {state.saved && showFeedback && !dirty && <p role="status" className="text-xs text-emerald-400">Origins saved.</p>}
       <div className="flex gap-3 items-center">
         <SaveButton />
         <button type="button" onClick={() => setEditing(false)} className="text-xs text-neutral-400 hover:text-neutral-100 bg-transparent border-0 p-0 cursor-pointer font-[inherit]">cancel</button>

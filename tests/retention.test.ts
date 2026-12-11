@@ -62,6 +62,17 @@ describe("runRetentionSweep — rate_limits cleanup", () => {
     expect(rendered).toContain("rate_limits");
     expect(rendered).toContain("window_start");
   });
+
+  it("loops across multiple batches when a full batch is deleted", async () => {
+    executeMock
+      .mockResolvedValueOnce([{ count: "5000" }])
+      .mockResolvedValueOnce([{ count: "12" }]);
+
+    const res = await runRetentionSweep();
+
+    expect(executeMock).toHaveBeenCalledTimes(2);
+    expect(res.rateLimitsDeleted).toBe(5012);
+  });
 });
 
 // The cron endpoint calls this on every authorised request (typically once a

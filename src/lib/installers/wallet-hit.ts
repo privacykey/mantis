@@ -36,6 +36,7 @@ export async function authenticateWalletRequest(
   req: NextRequest,
   passTypeId: string,
   serial: string,
+  opts: { allowInactive?: boolean } = {},
 ): Promise<WalletAuthResult> {
   const cfg = await loadActiveWalletConfig();
   if (!cfg) return { ok: false, status: 503 };
@@ -61,6 +62,14 @@ export async function authenticateWalletRequest(
 
   if (!verifyAuthToken(key.id, cfg.authSecret, presented)) {
     return { ok: false, status: 401 };
+  }
+  if (!opts.allowInactive) {
+    if (key.disabledAt !== null) {
+      return { ok: false, status: 401 };
+    }
+    if (key.expiresAt && key.expiresAt.getTime() <= Date.now()) {
+      return { ok: false, status: 401 };
+    }
   }
   return { ok: true, key };
 }

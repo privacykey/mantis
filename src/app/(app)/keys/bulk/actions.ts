@@ -1,13 +1,15 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { db } from "@/db/client";
 import { keys } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { newPublicId } from "@/lib/keys";
+import { log } from "@/lib/log";
 import { clientIpFromHeaders } from "@/lib/request-info";
 import { getSessionApiKey } from "@/lib/session";
-import { getPreset, isPresetId } from "@/lib/presets";
+import { BULK_PRESETS } from "@/lib/presets";
 import { hasControlChars } from "@/lib/validators";
 
 export type BulkState = {
@@ -29,8 +31,8 @@ export async function bulkCreateAction(
   if (!session) return { error: "not signed in" };
 
   const presetRaw = String(formData.get("preset") ?? "");
-  if (!isPresetId(presetRaw)) return { error: "pick a canary type" };
-  const preset = getPreset(presetRaw);
+  const preset = BULK_PRESETS.find((p) => p.id === presetRaw);
+  if (!preset) return { error: "pick a canary type" };
 
   const namesRaw = String(formData.get("names") ?? "");
   const names = namesRaw
@@ -67,8 +69,9 @@ export async function bulkCreateAction(
   try {
     inserted = await db.insert(keys).values(rows).returning();
   } catch (err) {
+    log.error({ err }, "bulk key insert failed");
     return {
-      error: err instanceof Error ? err.message : "failed to create keys",
+      error: "failed to create keys",
     };
   }
 
@@ -91,6 +94,8 @@ export async function bulkCreateAction(
       ip,
     });
   }
+
+  revalidatePath("/keys");
 
   // No per-key destinations are attached: bulk minting exists to be fast, and
   // global destinations (settings → notifications) already cover the fan-out.

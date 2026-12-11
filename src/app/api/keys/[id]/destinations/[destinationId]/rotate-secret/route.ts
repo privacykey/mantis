@@ -55,5 +55,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     ip: extractIp(req),
   });
 
-  return NextResponse.json(serializeDestination(updated, { reveal: true }));
+  return NextResponse.json(serializeDestination(updated, { reveal: true }), {
+    headers: { "Cache-Control": "no-store" },
+  });
 }

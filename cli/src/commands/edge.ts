@@ -2,8 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join, resolve as resolvePath } from "node:path";
-import { createInterface } from "node:readline/promises";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import {
   getCurrentProfileName,
   getProfile,
@@ -56,12 +55,16 @@ export function normalizeWorker(url: string): string {
   return url.replace(/\/$/, "");
 }
 
+const MAX_EDGE_BLOB_CHARS = 16_384;
+
 export function decodeKey(keyStr: string): Uint8Array {
+  let normalized = keyStr.trim().replace(/\+/g, "-").replace(/\//g, "_");
+  while (normalized.endsWith("=")) normalized = normalized.slice(0, -1);
   let raw: Uint8Array;
   try {
-    raw = b64urlDecode(keyStr);
+    raw = b64urlDecode(normalized);
   } catch {
-    fail("key is not valid base64url");
+    fail("key is not valid base64/base64url");
   }
   if (raw.length !== 32) {
     fail(`key must decode to 32 bytes, got ${raw.length}`);
@@ -118,16 +121,13 @@ export async function setKeyCmd(opts: {
         "edge set-key needs an interactive terminal to paste the key. Pass it as the second argument or via --key-stdin (leak-free for CI).",
       );
     }
-    const rl = createInterface({
-      input: process.stdin,
-      output: process.stderr,
-    });
+    const prompter = createPrompter();
     try {
-      key = (
-        await rl.question(`edge key for ${workerUrl} (base64url, paste): `)
-      ).trim();
+      key = await prompter.askSecret(
+        `edge key for ${workerUrl} (base64url, paste): `,
+      );
     } finally {
-      rl.close();
+      prompter.close();
     }
   }
   if (!key) {
@@ -218,13 +218,44 @@ export async function deployCmd(opts: {
     );
   }
 
-  // `npx wrangler` resolves the worker's local wrangler (a devDependency) — no
-  // global install or network fetch needed. No shell on POSIX, so the fixed
-  // command and any passthrough args can't be re-parsed by a shell; Windows
-  // needs shell:true to resolve the npx.cmd shim.
-  const isWin = process.platform === "win32";
-  const cmd = isWin ? "npx.cmd" : "npx";
-  const args = ["wrangler", "deploy", ...(opts.args ?? [])];
+  // Prefer invoking wrangler's JS entrypoint directly via Node (shell: false on
+  // every OS, including Windows) so forwarded args can never be re-parsed by
+  // cmd.exe. Inside a Bun-compiled standalone binary, process.execPath is the
+  // `mantis` executable itself (not Node), so use `node` on PATH instead.
+  const isNodeRuntime =
+    !("bun" in process.versions) &&
+    !/^mantis(?:\.exe)?$/i.test(basename(process.execPath));
+  const localWranglerJs = [
+    join(workerDir, "node_modules", "wrangler", "bin", "wrangler.js"),
+    join(workerDir, "..", "node_modules", "wrangler", "bin", "wrangler.js"),
+  ].find((p) => existsSync(p));
+  const winNpxCli = isNodeRuntime
+    ? join(
+        dirname(process.execPath),
+        "node_modules",
+        "npm",
+        "bin",
+        "npx-cli.js",
+      )
+    : null;
+  let cmd: string;
+  let args: string[];
+  if (localWranglerJs) {
+    cmd = isNodeRuntime ? process.execPath : "node";
+    args = [localWranglerJs, "deploy", ...(opts.args ?? [])];
+  } else if (process.platform === "win32") {
+    if (!winNpxCli || !existsSync(winNpxCli)) {
+      fail(
+        `couldn't find wrangler in ${workerDir}/node_modules. Run \`npm install\` in ${workerDir} and retry.`,
+        ExitCode.Generic,
+      );
+    }
+    cmd = process.execPath;
+    args = [winNpxCli, "wrangler", "deploy", ...(opts.args ?? [])];
+  } else {
+    cmd = "npx";
+    args = ["wrangler", "deploy", ...(opts.args ?? [])];
+  }
 
   if (!isJsonMode()) {
     process.stderr.write(
@@ -242,7 +273,7 @@ export async function deployCmd(opts: {
       child = spawn(cmd, args, {
         cwd: workerDir,
         stdio: ["inherit", "pipe", "pipe"],
-        shell: isWin,
+        shell: false,
       });
     } catch (err) {
       process.stderr.write(
@@ -619,6 +650,12 @@ export async function mintCmd(opts: MintOpts): Promise<void> {
 
   const sealed = await seal(JSON.stringify(payload), keyRaw);
   const blob = b64urlEncode(sealed);
+  if (blob.length > MAX_EDGE_BLOB_CHARS) {
+    fail(
+      `sealed edge payload is too large (${blob.length} chars; max ${MAX_EDGE_BLOB_CHARS}). Reduce --response-payload or --memo.`,
+      ExitCode.Usage,
+    );
+  }
   const url = `${workerUrl}/c/${blob}`;
   const copied = opts.copy ? await copyToClipboard(url) : null;
   const testResult = opts.test

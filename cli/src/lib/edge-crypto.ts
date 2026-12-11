@@ -31,6 +31,11 @@ export function b64urlEncode(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
+const B64URL_RE = /^[A-Za-z0-9_-]*$/;
+
 export function b64urlDecode(s: string): Uint8Array {
+  if (!B64URL_RE.test(s) || s.length % 4 === 1) {
+    throw new Error("invalid base64url");
+  }
   return new Uint8Array(Buffer.from(s, "base64url"));
 }

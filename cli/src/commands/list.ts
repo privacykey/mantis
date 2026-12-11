@@ -93,6 +93,8 @@ export async function listCmd(opts: ListOpts): Promise<void> {
   });
 }
 
+const MAX_PAGES = 1000;
+
 type Page<T> = { data: T[]; next_cursor: string | null };
 async function collect<T>(
   fetcher: (query: { limit?: number; cursor?: string }) => Promise<Page<T>>,
@@ -100,11 +102,13 @@ async function collect<T>(
 ): Promise<T[]> {
   const out: T[] = [];
   let cursor: string | undefined;
-  while (out.length < cap) {
+  const seenCursors = new Set<string>();
+  for (let pageCount = 0; out.length < cap && pageCount < MAX_PAGES; pageCount++) {
     const remaining = cap - out.length;
     const page = await fetcher({ limit: Math.min(remaining, 200), cursor });
     out.push(...page.data);
-    if (!page.next_cursor) break;
+    if (!page.next_cursor || seenCursors.has(page.next_cursor)) break;
+    seenCursors.add(page.next_cursor);
     cursor = page.next_cursor;
   }
   return out;

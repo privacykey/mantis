@@ -1,4 +1,5 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Entry } from "@napi-rs/keyring";
@@ -92,11 +93,46 @@ export async function readConfig(): Promise<StoredConfig | null> {
   }
 }
 
+const FORBIDDEN_PROFILE_NAMES = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+function assertSafeProfileName(name: string): void {
+  if (!name || FORBIDDEN_PROFILE_NAMES.has(name)) {
+    throw new AuthError(`invalid profile name: '${name}'`);
+  }
+}
+
+function lookupProfile(
+  stored: StoredConfig | null | undefined,
+  name: string,
+): ProfileEntry | undefined {
+  if (
+    !stored ||
+    FORBIDDEN_PROFILE_NAMES.has(name) ||
+    !Object.hasOwn(stored.profiles, name)
+  ) {
+    return undefined;
+  }
+  return stored.profiles[name];
+}
+
 export async function writeConfig(cfg: StoredConfig): Promise<void> {
-  await mkdir(dirname(CONFIG_FILE), { recursive: true });
-  await writeFile(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n", {
-    mode: 0o600,
-  });
+  const dir = dirname(CONFIG_FILE);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmpFile = `${CONFIG_FILE}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  try {
+    await writeFile(tmpFile, JSON.stringify(cfg, null, 2) + "\n", {
+      mode: 0o600,
+    });
+    await chmod(tmpFile, 0o600).catch(() => {});
+    await rename(tmpFile, CONFIG_FILE);
+  } catch (err) {
+    await rm(tmpFile, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export async function clearConfig(): Promise<void> {
@@ -249,7 +285,7 @@ export async function resolveAuth(opts: {
     if (namedProfile) {
       // An explicitly requested profile must exist — don't silently fall back
       // to MANTIS_BASE_URL and talk to a different server than the user named.
-      const found = stored?.profiles[namedProfile];
+      const found = lookupProfile(stored, namedProfile);
       if (!found) {
         throw new AuthError(
           `profile '${namedProfile}' not found. Run \`mantis login --profile ${namedProfile}\` or \`mantis profile list\``,
@@ -261,7 +297,7 @@ export async function resolveAuth(opts: {
     } else if (process.env.MANTIS_BASE_URL) {
       baseUrl = process.env.MANTIS_BASE_URL.replace(/\/$/, "");
     } else if (stored?.currentProfile) {
-      const found = stored.profiles[stored.currentProfile];
+      const found = lookupProfile(stored, stored.currentProfile);
       if (!found) {
         throw new AuthError(
           `profile '${stored.currentProfile}' not found. Run \`mantis login --profile ${stored.currentProfile}\` or \`mantis profile list\``,
@@ -335,19 +371,20 @@ export async function listProfiles(): Promise<{
 
 export async function getProfile(name: string): Promise<ProfileEntry | null> {
   const stored = await readConfig();
-  return stored?.profiles[name] ?? null;
+  return lookupProfile(stored, name) ?? null;
 }
 
 export async function setProfile(
   name: string,
   entry: ProfileEntry,
 ): Promise<void> {
+  assertSafeProfileName(name);
   const stored = (await readConfig()) ?? {
     currentProfile: name,
     profiles: {},
   };
   stored.profiles[name] = entry;
-  if (!stored.currentProfile || !stored.profiles[stored.currentProfile]) {
+  if (!stored.currentProfile || !lookupProfile(stored, stored.currentProfile)) {
     stored.currentProfile = name;
   }
   await writeConfig(stored);
@@ -357,11 +394,13 @@ export async function patchProfile(
   name: string,
   patch: Partial<ProfileEntry>,
 ): Promise<ProfileEntry> {
+  assertSafeProfileName(name);
   const stored = await readConfig();
-  if (!stored || !stored.profiles[name]) {
+  const existing = lookupProfile(stored, name);
+  if (!stored || !existing) {
     throw new AuthError(`profile '${name}' not found`);
   }
-  const merged = { ...stored.profiles[name], ...patch };
+  const merged = { ...existing, ...patch };
   stored.profiles[name] = merged;
   await writeConfig(stored);
   return merged;
@@ -375,10 +414,10 @@ export async function removeProfile(name: string): Promise<{
   credentialsRetained?: boolean;
 }> {
   const stored = await readConfig();
-  if (!stored || !stored.profiles[name]) {
+  const removed = lookupProfile(stored, name);
+  if (!stored || !removed) {
     return { removed: false, wasCurrent: false };
   }
-  const removed = stored.profiles[name];
   delete stored.profiles[name];
   const wasCurrent = stored.currentProfile === name;
   let newCurrent: string | undefined;
@@ -388,8 +427,15 @@ export async function removeProfile(name: string): Promise<{
       stored.currentProfile = remaining[0]!;
       newCurrent = stored.currentProfile;
     } else {
-      // No profiles left — drop config entirely
-      await clearConfig();
+      const hasDefaults =
+        stored.defaults && Object.keys(stored.defaults).length > 0;
+      if (hasDefaults) {
+        stored.currentProfile = "";
+        await writeConfig(stored);
+      } else {
+        // No profiles or defaults left — drop config entirely
+        await clearConfig();
+      }
       deleteKey(removed.baseUrl);
       deleteCloudflareServiceAuth(removed.baseUrl);
       return { removed: true, baseUrl: removed.baseUrl, wasCurrent, credentialsRetained: false };
@@ -406,7 +452,7 @@ export async function removeProfile(name: string): Promise<{
 
 export async function useProfile(name: string): Promise<void> {
   const stored = await readConfig();
-  if (!stored || !stored.profiles[name]) {
+  if (!stored || !lookupProfile(stored, name)) {
     throw new AuthError(`profile '${name}' not found`);
   }
   stored.currentProfile = name;

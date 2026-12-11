@@ -139,4 +139,32 @@ describe("forward header allowlist", () => {
     expect(customCount).toBeLessThan(40);
     expect(customCount).toBeGreaterThan(0); // we should still ship most of them
   });
+
+  it("preserves x-mantis-* context even when alphabetically earlier headers are huge", async () => {
+    await fire({
+      accept: "a".repeat(32 * 1024),
+      "accept-language": "b".repeat(32 * 1024),
+      "user-agent": "u".repeat(5000),
+      referer: `https://example.com/${"r".repeat(5000)}`,
+      "x-mantis-source": "shell",
+      "x-mantis-user": "alice",
+      "x-mantis-host": "prod-box",
+    });
+    const hit = (
+      capturedBody as {
+        hit: {
+          user_agent: string;
+          referer: string;
+          host_context: Record<string, string>;
+        };
+      }
+    ).hit;
+    expect(hit.host_context).toMatchObject({
+      source: "shell",
+      user: "alice",
+      host: "prod-box",
+    });
+    expect(hit.user_agent.length).toBeLessThanOrEqual(2048);
+    expect(hit.referer.length).toBeLessThanOrEqual(2048);
+  });
 });

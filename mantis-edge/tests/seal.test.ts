@@ -80,4 +80,11 @@ describe("base64url helpers", () => {
     expect(b64urlEncode(new Uint8Array(0))).toBe("");
     expect(b64urlDecode("")).toEqual(new Uint8Array(0));
   });
+
+  it("rejects non-base64url characters and invalid lengths", () => {
+    expect(() => b64urlDecode("abc+def")).toThrow();
+    expect(() => b64urlDecode("abc/def")).toThrow();
+    expect(() => b64urlDecode("SGVsbG8=")).toThrow();
+    expect(() => b64urlDecode("a")).toThrow();
+  });
 });

@@ -1,10 +1,59 @@
 import { forward } from "./forward";
 import { isPrivateLiteralHost } from "./private-host";
 import { buildResponse } from "./response";
-import { b64urlDecode, unseal } from "./seal";
+import {
+  b64urlDecode,
+  importUnsealKey,
+  isWellFormedSealed,
+  unsealWithKey,
+} from "./seal";
 import { CHANNELS, RESPONSE_KINDS, type Env, type Payload } from "./types";
 
 const PATH_RE = /^\/c\/([A-Za-z0-9_-]+)$/;
+const MAX_BLOB_CHARS = 16_384;
+const TEXT_DECODER = new TextDecoder();
+
+let cachedKey: { raw: string; key: Promise<CryptoKey> } | null = null;
+let lastBadKeyLogged: string | undefined;
+
+function normalizeKeyB64(raw: string): string {
+  let out = raw.trim().replace(/\+/g, "-").replace(/\//g, "_");
+  while (out.endsWith("=")) out = out.slice(0, -1);
+  return out;
+}
+
+function getUnsealKey(rawKey: string | undefined): Promise<CryptoKey> | null {
+  if (!rawKey) {
+    if (lastBadKeyLogged !== "") {
+      lastBadKeyLogged = "";
+      console.error("mantis-edge MANTIS_EDGE_KEY is not configured");
+    }
+    return null;
+  }
+  if (cachedKey && cachedKey.raw === rawKey) return cachedKey.key;
+  let keyBytes: Uint8Array;
+  try {
+    keyBytes = b64urlDecode(normalizeKeyB64(rawKey));
+  } catch {
+    if (lastBadKeyLogged !== rawKey) {
+      lastBadKeyLogged = rawKey;
+      console.error("mantis-edge MANTIS_EDGE_KEY is not valid base64/base64url");
+    }
+    return null;
+  }
+  if (keyBytes.length !== 32) {
+    if (lastBadKeyLogged !== rawKey) {
+      lastBadKeyLogged = rawKey;
+      console.error(
+        `mantis-edge MANTIS_EDGE_KEY must decode to 32 bytes (got ${keyBytes.length})`,
+      );
+    }
+    return null;
+  }
+  const promise = importUnsealKey(keyBytes);
+  cachedKey = { raw: rawKey, key: promise };
+  return promise;
+}
 
 export default {
   async fetch(
@@ -15,20 +64,24 @@ export default {
     const url = new URL(req.url);
     const match = PATH_RE.exec(url.pathname);
     if (!match) return notFound();
+    const blob = match[1]!;
+    if (blob.length > MAX_BLOB_CHARS) return notFound();
 
-    let keyRaw: Uint8Array;
+    let sealed: Uint8Array;
     try {
-      keyRaw = b64urlDecode(env.MANTIS_EDGE_KEY);
+      sealed = b64urlDecode(blob);
     } catch {
       return notFound();
     }
-    if (keyRaw.length !== 32) return notFound();
+    if (!isWellFormedSealed(sealed)) return notFound();
+
+    const keyPromise = getUnsealKey(env.MANTIS_EDGE_KEY);
+    if (!keyPromise) return notFound();
 
     let payload: Payload;
     try {
-      const sealed = b64urlDecode(match[1]!);
-      const plaintext = await unseal(sealed, keyRaw);
-      const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as unknown;
+      const plaintext = await unsealWithKey(sealed, await keyPromise);
+      const parsed = JSON.parse(TEXT_DECODER.decode(plaintext)) as unknown;
       if (!isPayload(parsed)) return notFound();
       payload = parsed;
     } catch {
@@ -159,6 +212,7 @@ function notFound(): Response {
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
     },
   });
 }

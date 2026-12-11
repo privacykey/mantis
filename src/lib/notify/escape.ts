@@ -29,7 +29,17 @@ export function escapeCode(s: string): string {
  * markdown) so IPs and UAs stay readable.
  */
 export function escapeMarkdown(s: string): string {
-  return s.replace(/[\\`*_~|>[\]()]/g, (c) => `\\${c}`);
+  return s.replace(/[\\`*_~|>[\]()#]/g, (c) => `\\${c}`);
+}
+
+/**
+ * Visibly defang bare http(s):// URLs so chat platforms don't auto-link
+ * attacker-controlled values while keeping pasted text obvious to responders.
+ */
+export function defangUrls(s: string): string {
+  return s.replace(/(https?):\/\//gi, (_, scheme: string) =>
+    scheme.toLowerCase() === "https" ? "hxxps://" : "hxxp://",
+  );
 }
 
 /** Caps literal (unescaped) text at `max` characters, ending in "…" when it was cut. */

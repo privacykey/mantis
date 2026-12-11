@@ -190,11 +190,15 @@ export async function testDestinationCmd(
     const previousLatestId = beforePage.data[0]?.id ?? null;
 
     // Trigger via a normal GET with a distinctive UA so the receiver can
-    // distinguish a CLI-issued test from a real fire.
+    // distinguish a CLI-issued test from a real fire. Never follow redirects
+    // (redirect-kind canaries should not redirect the CLI into internal hosts).
     const triggerRes = await fetch(key.url, {
       method: "GET",
       headers: { "User-Agent": "mantis-cli-test/1.0" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
     });
+    void triggerRes.body?.cancel().catch(() => {});
     process.stderr.write(
       `${c.dim("trigger:")} ${triggerRes.status} ${safeText(triggerRes.statusText)}\n`,
     );

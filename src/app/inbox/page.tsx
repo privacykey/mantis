@@ -30,21 +30,45 @@ export default function InboxPage() {
 
   useEffect(() => {
     let alive = true;
+    let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = null;
+
+    const schedule = () => {
+      if (!alive || stopped || paused || document.hidden) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void tick();
+      }, 1000);
+    };
 
     const tick = async () => {
-      if (!alive) return;
-      if (paused) {
-        timer = setTimeout(tick, 1000);
-        return;
-      }
+      if (!alive || stopped || paused || document.hidden) return;
+      controller = new AbortController();
       try {
-        const res = await fetch("/api/inbox", { cache: "no-store" });
+        const res = await fetch("/api/inbox", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         if (!res.ok) {
           if (res.status === 404) {
-            setError(
-              "inbox disabled — set ENABLE_DEV_INBOX=1 to enable the dev capture buffer",
-            );
+            stopped = true;
+            if (alive) {
+              setError(
+                "inbox disabled — set ENABLE_DEV_INBOX=1 to enable the dev capture buffer",
+              );
+            }
+            return;
+          }
+          if (res.status === 401 || res.status === 403) {
+            stopped = true;
+            if (alive) {
+              setError(
+                res.status === 403
+                  ? "admin API key required to view the dev inbox"
+                  : "not authenticated — sign in as an admin to view the dev inbox",
+              );
+            }
             return;
           }
           throw new Error(`HTTP ${res.status}`);
@@ -55,22 +79,49 @@ export default function InboxPage() {
           setError(null);
         }
       } catch (err) {
-        if (alive) setError(err instanceof Error ? err.message : String(err));
+        if (alive && !controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        if (alive) timer = setTimeout(tick, 1000);
+        controller = null;
+        schedule();
       }
     };
 
-    tick();
+    const onVisibility = () => {
+      if (!alive || stopped || paused) return;
+      if (document.hidden) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      } else if (!controller) {
+        void tick();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    void tick();
     return () => {
       alive = false;
       if (timer) clearTimeout(timer);
+      controller?.abort();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [paused]);
 
   const clearAll = async () => {
-    await fetch("/api/inbox", { method: "DELETE" });
-    setCaptures([]);
+    try {
+      const res = await fetch("/api/inbox", { method: "DELETE" });
+      if (!res.ok) {
+        setError(`Failed to clear inbox (HTTP ${res.status})`);
+        return;
+      }
+      setCaptures([]);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (

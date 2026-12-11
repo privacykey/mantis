@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline/promises";
 import {
   cloudflareInteractiveLogin,
   cloudflareInteractiveLogout,
@@ -15,7 +14,7 @@ import {
   setCloudflareServiceAuth,
 } from "../lib/config.js";
 import { c, emit, ExitCode, fail, isJsonMode, safeText, mark } from "../lib/out.js";
-import { canPrompt, readStdin } from "../lib/prompt.js";
+import { canPrompt, createPrompter, readStdin } from "../lib/prompt.js";
 
 /**
  * Which profile a `mantis cloudflare …` command applies to. Access settings
@@ -193,21 +192,18 @@ export async function cloudflareSetServiceAuthCmd(
   }
 
   if (!clientId || !clientSecret) {
-    const rl = createInterface({
-      input: process.stdin,
-      output: process.stderr,
-    });
+    const prompter = createPrompter();
     try {
       if (!clientId) {
-        clientId = (await rl.question("Cloudflare Access Client-ID: ")).trim();
+        clientId = await prompter.ask("Cloudflare Access Client-ID: ");
       }
       if (!clientSecret) {
-        clientSecret = (
-          await rl.question("Cloudflare Access Client-Secret: ")
-        ).trim();
+        clientSecret = await prompter.askSecret(
+          "Cloudflare Access Client-Secret: ",
+        );
       }
     } finally {
-      rl.close();
+      prompter.close();
     }
   }
 

@@ -32,4 +32,27 @@ describe("CLI defaults (mantis config)", () => {
     await setDefaults({ output: undefined, "redact-webhooks": undefined });
     expect(await getDefaults()).toEqual({ color: "never" });
   });
+
+  it("preserves defaults when removing the last profile and rejects prototype keys", async () => {
+    const {
+      getDefaults,
+      getProfile,
+      removeProfile,
+      setDefaults,
+      setProfile,
+    } = await import("../src/lib/config.js");
+
+    await setDefaults({ "redact-webhooks": "on" });
+    await expect(
+      setProfile("__proto__", { baseUrl: "https://mantis.example.com" }),
+    ).rejects.toThrow(/invalid profile name/i);
+    await setProfile("work", { baseUrl: "https://mantis.example.com" });
+    expect(await getProfile("constructor")).toBeNull();
+    expect(await getProfile("toString")).toBeNull();
+    expect(await getProfile("__proto__")).toBeNull();
+
+    const removed = await removeProfile("work");
+    expect(removed.removed).toBe(true);
+    expect(await getDefaults()).toMatchObject({ "redact-webhooks": "on" });
+  });
 });
