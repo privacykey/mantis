@@ -113,6 +113,7 @@ export async function setDestinationsAction(
   }
   const channels = new Set(["webhook", "email", "slack", "discord", "teams", "home_assistant"]);
   const inputs: DestinationInput[] = [];
+  const seenPairs = new Set<string>();
   for (let i = 0; i < count; i++) {
     const channel = String(formData.get(`channel_${i}`) ?? "");
     const target = String(formData.get(`target_${i}`) ?? "").trim();
@@ -121,6 +122,9 @@ export async function setDestinationsAction(
     if (!channels.has(channel)) return { error: `destination ${i + 1}: invalid channel` };
     const checked = validateDestination(channel as DestinationInput["channel"], target);
     if (!checked.ok) return { error: `destination ${i + 1}: ${checked.error}` };
+    const pair = `${channel}\0${target}`;
+    if (seenPairs.has(pair)) continue;
+    seenPairs.add(pair);
     inputs.push({ channel: channel as DestinationInput["channel"], target });
   }
 

@@ -67,7 +67,7 @@ export async function register(): Promise<void> {
   if (wantWorker) {
     try {
       const { startNotifyWorker } = await import("@/lib/notify");
-      startNotifyWorker();
+      startNotifyWorker({ stopOnShutdown: true });
     } catch (err) {
       log.error({ err }, "failed to start notify worker");
     }

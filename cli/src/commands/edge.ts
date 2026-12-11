@@ -415,7 +415,7 @@ export function deriveKeyIdFromUrl(url: string): string {
   // names. The blob's collision domain is effectively the AES nonce, so the
   // last 8 chars are random enough not to collide across mints.
   const match = /\/c\/([A-Za-z0-9_-]+)$/.exec(url);
-  const blob = match ? match[1]! : url;
+  const blob = match ? match[1]! : url.replace(/[^A-Za-z0-9_-]/g, "");
   return blob.slice(-8) || "mantisedge";
 }
 

@@ -88,4 +88,12 @@ describe("scanContentForPatterns", () => {
     expect(m).toHaveLength(1);
     expect(m[0]!.line).toBe(100_001);
   });
+
+  it("matches full stateless edge trigger URLs without truncating", () => {
+    const edgeUrl = `https://edge.workers.dev/c/AQ${"Ab_Cd-12".repeat(20)}`;
+    const m = scanContentForPatterns(`curl "${edgeUrl}"`);
+    expect(m).toHaveLength(1);
+    expect(m[0]!.pattern.id).toBe("mantis-trigger");
+    expect(m[0]!.text).toBe(edgeUrl);
+  });
 });

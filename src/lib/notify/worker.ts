@@ -23,7 +23,9 @@ export type WorkerHandle = {
 
 let workerStarted = false;
 
-export function startNotifyWorker(): WorkerHandle {
+export function startNotifyWorker(
+  opts: { stopOnShutdown?: boolean } = {},
+): WorkerHandle {
   if (workerStarted) return { stop: () => {} };
   workerStarted = true;
 
@@ -56,11 +58,17 @@ export function startNotifyWorker(): WorkerHandle {
     log.info("notify worker stopped");
   })();
 
-  return {
+  const handle: WorkerHandle = {
     stop() {
       stopped = true;
     },
   };
+  if (opts.stopOnShutdown) {
+    const stop = () => handle.stop();
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+  }
+  return handle;
 }
 
 export async function processBatch(limit: number): Promise<number> {
@@ -104,7 +112,12 @@ export async function processBatch(limit: number): Promise<number> {
 
   if (claimed.length === 0) return 0;
 
-  await Promise.all(claimed.map(processOne));
+  const results = await Promise.allSettled(claimed.map(processOne));
+  for (const r of results) {
+    if (r.status === "rejected") {
+      log.error({ err: r.reason }, "unexpected notification delivery error");
+    }
+  }
   return claimed.length;
 }
 
@@ -122,6 +135,7 @@ type Claimed = {
 
 async function processOne(c: Claimed): Promise<void> {
   const nextAttempt = c.attempts;
+  let delivered = false;
   try {
     const ctx = await loadSendContext(c.hit_id);
     if (!ctx) {
@@ -155,11 +169,10 @@ async function processOne(c: Claimed): Promise<void> {
         signingSecret: openSecretOrNull(c.signing_secret),
         deliveryId: c.id,
       });
+      delivered = true;
     } finally {
       clearInterval(heartbeat);
     }
-
-    await markSucceeded(c, nextAttempt);
   } catch (err) {
     // `message` is stored as last_error and shown with the hit; the cause
     // (resolved address, resolver or connect error) stays in this log.
@@ -167,7 +180,7 @@ async function processOne(c: Claimed): Promise<void> {
     const cause = causeDetail(err);
     if (nextAttempt >= c.max_attempts) {
       if (await markFailed(c, nextAttempt, message)) log.warn(
-        { id: c.id, channel: c.channel, target: c.target, attempts: nextAttempt, cause },
+        { id: c.id, destinationId: c.destination_id, channel: c.channel, attempts: nextAttempt, cause },
         `notification permanently failed: ${message}`,
       );
     } else {
@@ -175,6 +188,21 @@ async function processOne(c: Claimed): Promise<void> {
       if (await scheduleRetry(c, nextAttempt, backoffMs, message)) log.info(
         { id: c.id, channel: c.channel, attempts: nextAttempt, retryInMs: backoffMs, cause },
         `notification will retry: ${message}`,
+      );
+    }
+    return;
+  }
+
+  // Record delivery success outside the retry catch so a transient DB error
+  // after an external send does not immediately schedule a duplicate retry or
+  // falsely mark the delivery failed.
+  if (delivered) {
+    try {
+      await markSucceeded(c, nextAttempt);
+    } catch (err) {
+      log.error(
+        { err, id: c.id, destinationId: c.destination_id, channel: c.channel, attempts: nextAttempt },
+        "notification delivered but failed to record completion",
       );
     }
   }

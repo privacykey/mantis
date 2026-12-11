@@ -56,6 +56,8 @@ export async function createKeyAction(
   if (responseKind === "redirect") {
     const url = String(formData.get("redirect_url") ?? "").trim();
     if (!url) return { error: "redirect URL is required" };
+    if (url.length > 2048) return { error: "redirect URL too long (max 2048)" };
+    if (hasControlChars(url)) return { error: "redirect URL must not contain control characters" };
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -74,26 +76,36 @@ export async function createKeyAction(
   } else if (responseKind === "json") {
     const raw = String(formData.get("json_body") ?? "").trim();
     if (raw) {
+      if (raw.length > 64 * 1024) return { error: "JSON body too long (max 64KB)" };
+      let parsed: unknown;
       try {
-        responsePayload = JSON.parse(raw);
+        parsed = JSON.parse(raw);
       } catch {
         return { error: "JSON body is invalid JSON" };
       }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return { error: "JSON body must be a JSON object" };
+      }
+      responsePayload = parsed;
     }
   }
 
   // Destinations: form fields `destinations[N][channel]` and `destinations[N][target]`,
-  // unbounded N. Form posts these via the destinations editor UI.
+  // capped at 50 (matching the HTTP API) and deduplicated per (channel, target).
   const destinations: DestinationInput[] = [];
   const seenIdx = new Set<number>();
   for (const [k] of formData.entries()) {
     const m = /^destinations\[(\d+)\]\[channel\]$/.exec(k);
     if (m) seenIdx.add(Number(m[1]));
   }
+  const seenPairs = new Set<string>();
   for (const idx of [...seenIdx].sort((a, b) => a - b)) {
     const channelRaw = String(formData.get(`destinations[${idx}][channel]`) ?? "");
     const target = String(formData.get(`destinations[${idx}][target]`) ?? "").trim();
     if (!target) continue; // skip blank rows
+    if (destinations.length >= 50) {
+      return { error: "use at most 50 destinations" };
+    }
     if (hasControlChars(target)) {
       return { error: `destination ${idx + 1}: target must not contain control characters` };
     }
@@ -105,6 +117,9 @@ export async function createKeyAction(
     if (!v.ok) {
       return { error: `destination ${idx + 1}: ${v.error}` };
     }
+    const pair = `${channel}\0${target}`;
+    if (seenPairs.has(pair)) continue;
+    seenPairs.add(pair);
     destinations.push({ channel, target });
   }
 

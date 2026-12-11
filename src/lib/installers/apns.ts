@@ -180,11 +180,27 @@ export async function pushPassUpdate(
   if (!cfg) return null;
 
   const session = connect(cfg.host);
+  let sessionError: Error | null = null;
+  const sessionFailed = new Promise<PushResult[]>((resolve) => {
+    session.on("error", (err) => {
+      sessionError = err instanceof Error ? err : new Error(String(err));
+      resolve(
+        pushTokens.map((pushToken) => ({
+          pushToken,
+          ok: false,
+          error: sessionError!.message,
+        })),
+      );
+      session.destroy();
+    });
+  });
+
   try {
-    return await Promise.all(
-      pushTokens.map((t) => sendOneApnsPush(cfg, t, session)),
-    );
+    return await Promise.race([
+      Promise.all(pushTokens.map((t) => sendOneApnsPush(cfg, t, session))),
+      sessionFailed,
+    ]);
   } finally {
-    session.close();
+    if (!session.destroyed) session.close();
   }
 }

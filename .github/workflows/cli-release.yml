@@ -16,7 +16,9 @@
 #   - Manually run the workflow from the Actions tab — optionally pass
 #     a `tag` input to override; leave blank to use cli/package.json.
 #
-# Requires repo secret HOMEBREW_TAP_TOKEN — a fine-grained PAT with
+# Requires environment secret HOMEBREW_TAP_TOKEN in the `cli-release` GitHub
+# Environment (restricted to `main` and `cli-v*` protected tags; pair with a
+# GitHub tag ruleset restricting `cli-v*` pushes) — a fine-grained PAT with
 # Contents + Pull requests read & write on privacykey/homebrew-tap.
 
 name: Release CLI
@@ -44,6 +46,9 @@ jobs:
     name: Resolve release tag
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    # Only allow releases from `main` or `cli-v*` tags (prevents manual
+    # workflow_dispatch from unmerged feature branches).
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/cli-v')
     outputs:
       version: ${{ steps.compute.outputs.version }}
       tag: ${{ steps.compute.outputs.tag }}
@@ -110,10 +115,15 @@ jobs:
           if [[ "$REF" != refs/tags/cli-v* ]]; then
             # Guard 1 (idempotency): tag already exists on the remote → the
             # version wasn't actually bumped, or this release was already
-            # cut. Silently skip.
-            if git ls-remote --tags --exit-code origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            # cut. Silently skip. Distinguish exit 2 (not found) from network/auth errors.
+            LS_RC=0
+            git ls-remote --tags --exit-code origin "refs/tags/${TAG}" >/dev/null 2>&1 || LS_RC=$?
+            if [[ "$LS_RC" -eq 0 ]]; then
               echo "Tag ${TAG} already exists on origin — no release needed."
               SHOULD_RELEASE=false
+            elif [[ "$LS_RC" -ne 2 ]]; then
+              echo "::error::git ls-remote failed (exit ${LS_RC}) while checking ${TAG}"
+              exit 1
             else
               # Guard 2 (regression): the new version must be strictly higher
               # than the highest already-released cli-v* tag. Uses `sort -V`
@@ -127,8 +137,8 @@ jobs:
                 | tail -n1)"
               if [[ -n "$HIGHEST_VERSION" ]]; then
                 WINNER="$(printf '%s\n%s\n' "$VERSION" "$HIGHEST_VERSION" | sort -V | tail -n1)"
-                if [[ "$WINNER" != "$VERSION" ]]; then
-                  echo "::error::Refusing to release ${TAG}: ${VERSION} is older than the latest released cli-v${HIGHEST_VERSION}. Bump cli/package.json to a version greater than ${HIGHEST_VERSION}, or push a cli-v* tag explicitly if you really mean to re-release an older line."
+                if [[ "$VERSION" == "$HIGHEST_VERSION" || "$WINNER" != "$VERSION" ]]; then
+                  echo "::error::Refusing to release ${TAG}: ${VERSION} is not strictly newer than the latest released cli-v${HIGHEST_VERSION}. Bump cli/package.json to a version greater than ${HIGHEST_VERSION}, or push a cli-v* tag explicitly if you really mean to re-release an older line."
                   exit 1
                 fi
               fi
@@ -188,7 +198,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: latest
+          bun-version: "1.4.5"
 
       - name: Install CLI dependencies (host-native bindings)
         run: pnpm install --frozen-lockfile
@@ -249,6 +259,7 @@ jobs:
     name: Create GitHub release
     needs: [resolve, build]
     if: needs.resolve.outputs.should_release == 'true'
+    environment: cli-release
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -317,6 +328,7 @@ jobs:
   bump-homebrew:
     name: Bump Homebrew formula
     needs: release
+    environment: cli-release
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Talks to the tap with HOMEBREW_TAP_TOKEN only; needs nothing from this

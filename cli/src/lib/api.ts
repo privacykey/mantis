@@ -1,4 +1,8 @@
-import { buildCloudflareHeaders } from "./cloudflare.js";
+import {
+  buildCloudflareHeaders,
+  CloudflareAuthError,
+  invalidateCloudflareJwt,
+} from "./cloudflare.js";
 import type { ResolvedAuth } from "./config.js";
 import { c, isDebug, safeText } from "./out.js";
 
@@ -293,6 +297,13 @@ export class MantisClient {
         ...this.authHeaders(rest.body),
       },
     });
+    if (
+      (res.status === 401 || res.status === 403) &&
+      this.auth.cloudflare?.mode === "sso"
+    ) {
+      // A cached Access JWT may have been revoked or just expired — evict and retry once.
+      invalidateCloudflareJwt(this.auth.cloudflare.appUrl);
+    }
     if (res.status === 204) return undefined as T;
     const text = await res.text();
     const body = text ? safeJson(text) : null;
@@ -641,6 +652,8 @@ function safeJson(text: string): unknown {
   }
 }
 
+const MAX_SAME_ORIGIN_REDIRECTS = 5;
+
 async function fetchOnce(
   url: URL,
   init: RequestInit,
@@ -649,8 +662,54 @@ async function fetchOnce(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    let currentUrl = url;
+    let currentInit: RequestInit = init;
+    for (let hops = 0; hops <= MAX_SAME_ORIGIN_REDIRECTS; hops++) {
+      // Never auto-follow cross-origin redirects: Fetch preserves custom headers
+      // such as CF-Access-Client-Id, CF-Access-Client-Secret, and cf-access-token.
+      const res = await fetch(currentUrl, {
+        ...currentInit,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if (res.status < 300 || res.status >= 400) return res;
+      const location = res.headers.get("location");
+      if (!location) return res;
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        return res;
+      }
+      if (nextUrl.origin !== currentUrl.origin) {
+        await res.body?.cancel().catch(() => {});
+        if (nextUrl.hostname.endsWith(".cloudflareaccess.com")) {
+          throw new CloudflareAuthError(
+            `Cloudflare Access redirected to ${nextUrl.origin} — run \`mantis cloudflare login\` or verify your Service Auth credentials.`,
+          );
+        }
+        throw new RequestNetworkError(
+          `Refusing cross-origin redirect from ${currentUrl.origin} to ${nextUrl.origin} on an authenticated API request.`,
+        );
+      }
+      if (hops === MAX_SAME_ORIGIN_REDIRECTS) {
+        await res.body?.cancel().catch(() => {});
+        throw new RequestNetworkError("Too many redirects");
+      }
+      await res.body?.cancel().catch(() => {});
+      const method = (currentInit.method ?? "GET").toUpperCase();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+        const nextHeaders = new Headers(currentInit.headers);
+        nextHeaders.delete("content-type");
+        currentInit = { ...currentInit, method: "GET", body: undefined, headers: nextHeaders };
+      }
+      currentUrl = nextUrl;
+    }
+    throw new RequestNetworkError("Too many redirects");
   } catch (err) {
+    if (err instanceof CloudflareAuthError || err instanceof RequestNetworkError) {
+      throw err;
+    }
     if (controller.signal.aborted) {
       throw new RequestTimeoutError(timeoutMs);
     }
@@ -669,7 +728,9 @@ function isRetryableError(err: unknown): boolean {
 }
 
 function normalizeFetchError(err: unknown): Error {
-  if (err instanceof RequestTimeoutError) return err;
+  if (err instanceof RequestTimeoutError || err instanceof CloudflareAuthError || err instanceof RequestNetworkError) {
+    return err;
+  }
   if (err instanceof Error) {
     const cause = (err as { cause?: { code?: unknown } }).cause;
     const code = typeof cause?.code === "string" ? cause.code : undefined;

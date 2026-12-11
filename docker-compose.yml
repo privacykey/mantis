@@ -149,7 +149,6 @@ services:
       - ./docker/tailscale/serve.json:/config/serve.json:ro
     cap_add:
       - net_admin
-      - sys_module
     devices:
       - /dev/net/tun
 
@@ -198,7 +197,6 @@ services:
       - ./docker/tailscale/serve-private.json:/config/serve-private.json:ro
     cap_add:
       - net_admin
-      - sys_module
     devices:
       - /dev/net/tun
 
@@ -222,7 +220,6 @@ services:
       - ./docker/tailscale/serve-public.json:/config/serve-public.json:ro
     cap_add:
       - net_admin
-      - sys_module
     devices:
       - /dev/net/tun
 

@@ -88,6 +88,11 @@ export async function findLockEntry(name: string): Promise<LockEntry | null> {
   return lock.plugins.find((p) => p.name === name) ?? null;
 }
 
+const PLUGIN_NAME_RE = /^[a-z][a-z0-9-]*$/;
+
 export function pluginDir(name: string): string {
+  if (!PLUGIN_NAME_RE.test(name)) {
+    throw new Error(`invalid plugin name "${name}"`);
+  }
   return join(PLUGIN_INSTALL_DIR, name);
 }

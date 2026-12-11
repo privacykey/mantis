@@ -448,11 +448,19 @@ function assertPayload(v: unknown): BackupPayload {
       `payload schema mismatch: ${String(o.$schema)} (expected ${FORMAT_TAG})`,
     );
   }
-  if (!Array.isArray(o.profiles)) {
-    throw new Error("payload.profiles must be an array");
+  if (!Array.isArray(o.profiles) || o.profiles.some((p) =>
+    typeof p !== "object" || p === null ||
+    typeof (p as Record<string, unknown>).name !== "string" ||
+    typeof (p as Record<string, unknown>).baseUrl !== "string"
+  )) {
+    throw new Error("payload.profiles must be an array of profiles with name and baseUrl");
   }
-  if (!Array.isArray(o.plugins)) {
-    throw new Error("payload.plugins must be an array");
+  if (!Array.isArray(o.plugins) || o.plugins.some((p) =>
+    typeof p !== "object" || p === null ||
+    typeof (p as Record<string, unknown>).name !== "string" ||
+    typeof (p as Record<string, unknown>).source !== "string"
+  )) {
+    throw new Error("payload.plugins must be an array of plugins with name and source");
   }
   if (o.edgeWorkers !== undefined) {
     if (!Array.isArray(o.edgeWorkers) || o.edgeWorkers.some((worker) =>
@@ -478,8 +486,10 @@ function requireObject(v: unknown, label: string): Record<string, unknown> {
 
 /** Constant-time string compare so passphrase-confirmation can't be timed. */
 export function safeEqualString(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
 }
 
 /** Used by tests; lets us round-trip without writing to disk. */

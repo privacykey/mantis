@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { type NextRequest } from "next/server";
 import { db } from "@/db/client";
 import { keys, type Key } from "@/db/schema";
-import { recordHitWithNotifications } from "@/lib/hits";
+import { isSelfOriginReferer, recordHitWithNotifications } from "@/lib/hits";
 import { log } from "@/lib/log";
 import { rateLimit } from "@/lib/rate-limit";
 import {
@@ -83,6 +83,14 @@ export async function handleTrigger(
     return buildTriggerResponse("gif", null);
   }
 
+  // Short-circuit declared own-site views before spending rate-limit budget,
+  // parsing UA, or acquiring the key's FOR UPDATE lock. (recordHitWithNotifications
+  // also rechecks inside the transaction against fresh key state.)
+  const referer = capStoredRequestField(req.headers.get("referer"));
+  if (isSelfOriginReferer(key.selfOrigins, referer)) {
+    return buildTriggerResponse(key.responseKind, key.responsePayload as unknown);
+  }
+
   // Per-key flood guard on the record/notify path. Scoped to this key (and IP
   // when present) so flooding one canary can never blind another, and a missing
   // client IP can't collapse every canary into a single bucket. The first hit
@@ -95,7 +103,6 @@ export async function handleTrigger(
   }
 
   const userAgent = capStoredRequestField(req.headers.get("user-agent"));
-  const referer = capStoredRequestField(req.headers.get("referer"));
   const headers = snapshotHeaders(req);
   const ua = parseUserAgent(userAgent);
 

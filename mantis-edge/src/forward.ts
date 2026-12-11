@@ -315,8 +315,9 @@ function formatSlack(ctx: FormatCtx): unknown {
   const field = (label: string, raw: string, budget: number) => ({
     type: "mrkdwn" as const,
     text: `*${label}*\n${slackValue(raw, budget)}`,
+    verbatim: true as const,
   });
-  const fields: Array<{ type: "mrkdwn"; text: string }> = [
+  const fields: Array<{ type: "mrkdwn"; text: string; verbatim: true }> = [
     field("IP", ctx.ip ?? "—", BUDGET.ip),
     field("UA", ctx.userAgent ?? "—", BUDGET.userAgent),
   ];
@@ -333,7 +334,7 @@ function formatSlack(ctx: FormatCtx): unknown {
       BUDGET.sudoCmd,
       "slack",
     );
-    fields.push({ type: "mrkdwn", text: `*Sudo cmd*\n\`${cmd}\`` });
+    fields.push({ type: "mrkdwn", text: `*Sudo cmd*\n\`${cmd}\``, verbatim: true });
   }
 
   const edge = triggerLabel(ctx.triggerUrl);
@@ -393,6 +394,7 @@ function formatDiscord(ctx: FormatCtx): unknown {
 
   return {
     username: "mantis",
+    allowed_mentions: { parse: [] },
     embeds: [
       {
         // No `url`: it would make the title a link to the live trigger — see

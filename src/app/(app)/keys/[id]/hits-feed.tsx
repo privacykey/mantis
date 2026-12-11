@@ -14,6 +14,7 @@ import { relativeTime } from "@/lib/ui";
 const POLL_MS = 3000;
 const PAGE_LIMIT = 300;
 const MAX_ROWS = 300; // bound the DOM; older rows drop off the bottom
+const MAX_SEEN = 1000; // bound seen-ID retention over a long-lived tab
 const HIGHLIGHT_MS = 2500;
 
 type HitNotif = {
@@ -62,15 +63,30 @@ export function HitsFeed({
   const seen = useRef<Set<string>>(new Set());
   const liveRef = useRef(live);
   liveRef.current = live;
+  const freshTimers = useRef<Set<number>>(new Set());
+  const wakeRef = useRef<(() => void) | null>(null);
 
-  async function load(): Promise<Hit[]> {
+  async function load(signal: AbortSignal): Promise<Hit[]> {
     const qs = new URLSearchParams({ key_id: keyId, limit: String(PAGE_LIMIT) });
     const res = await fetch(`/api/hits/recent?${qs.toString()}`, {
       cache: "no-store",
+      signal,
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = (await res.json()) as { data: Hit[] };
     return json.data;
+  }
+
+  function rememberSeen(ids: string[]) {
+    for (const id of ids) seen.current.add(id);
+    if (seen.current.size > MAX_SEEN) {
+      const overflow = seen.current.size - MAX_SEEN;
+      let removed = 0;
+      for (const id of seen.current) {
+        seen.current.delete(id);
+        if (++removed >= overflow) break;
+      }
+    }
   }
 
   function markFresh(ids: string[]) {
@@ -79,75 +95,106 @@ export function HitsFeed({
       for (const id of ids) next.add(id);
       return next;
     });
-    window.setTimeout(() => {
+    const t = window.setTimeout(() => {
+      freshTimers.current.delete(t);
       setFreshIds((prev) => {
         const next = new Set(prev);
         for (const id of ids) next.delete(id);
         return next;
       });
     }, HIGHLIGHT_MS);
+    freshTimers.current.add(t);
   }
 
   useEffect(() => {
+    seen.current = new Set();
     let stop = false;
+    let inFlight = false;
     let timer: number | undefined;
+    let activeController: AbortController | null = null;
 
-    const schedule = () => {
-      timer = window.setTimeout(tick, POLL_MS);
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
     };
 
-    const tick = async () => {
-      if (stop) return;
-      if (document.hidden || !liveRef.current) {
-        schedule();
-        return;
-      }
+    const schedule = () => {
+      clearTimer();
+      if (stop || document.hidden || !liveRef.current) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void tick();
+      }, POLL_MS);
+    };
+
+    const tick = async (isInitial = false) => {
+      if (stop || inFlight) return;
+      if (!isInitial && (document.hidden || !liveRef.current)) return;
+      clearTimer();
+      inFlight = true;
+      const controller = new AbortController();
+      activeController = controller;
       try {
         // Refresh the visible window so delivery states can move from pending
         // to succeeded/failed, and keep the newest visible hits after a burst.
-        const data = await load();
-        if (stop) return;
-        const fresh = data.filter((h) => !seen.current.has(h.id));
-        if (fresh.length > 0) {
-          for (const h of fresh) seen.current.add(h.id);
-          markFresh(fresh.map((h) => h.id));
+        const data = await load(controller.signal);
+        if (stop || controller.signal.aborted) return;
+        if (isInitial) {
+          rememberSeen(data.map((h) => h.id));
+        } else {
+          const fresh = data.filter((h) => !seen.current.has(h.id));
+          if (fresh.length > 0) {
+            rememberSeen(fresh.map((h) => h.id));
+            markFresh(fresh.map((h) => h.id));
+          }
         }
         setHits(data.slice(0, MAX_ROWS));
         setError(null);
       } catch (e) {
+        if (stop || controller.signal.aborted) return;
         setError(e instanceof Error ? e.message : String(e));
+        if (isInitial) setHits([]);
+      } finally {
+        if (activeController === controller) activeController = null;
+        inFlight = false;
+        if (!stop) schedule();
       }
-      if (!stop) schedule();
     };
 
     // Initial load, then start polling.
-    (async () => {
-      try {
-        const data = await load();
-        for (const h of data) seen.current.add(h.id);
-        if (!stop) setHits(data);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-        setHits([]);
-      }
-      if (!stop) schedule();
-    })();
+    void tick(true);
 
     // Refresh promptly when the tab regains focus instead of waiting a full tick.
     const onVisible = () => {
-      if (!document.hidden && liveRef.current && !stop) {
-        window.clearTimeout(timer);
+      if (stop) return;
+      if (document.hidden) {
+        clearTimer();
+      } else if (liveRef.current && !inFlight) {
+        clearTimer();
         void tick();
       }
     };
+    wakeRef.current = onVisible;
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       stop = true;
-      window.clearTimeout(timer);
+      wakeRef.current = null;
+      clearTimer();
+      activeController?.abort();
       document.removeEventListener("visibilitychange", onVisible);
+      for (const t of freshTimers.current) window.clearTimeout(t);
+      freshTimers.current.clear();
     };
   }, [keyId]);
+
+  useEffect(() => {
+    if (live && !document.hidden) {
+      wakeRef.current?.();
+    }
+  }, [live]);
 
   return (
     <section className="mt-8">

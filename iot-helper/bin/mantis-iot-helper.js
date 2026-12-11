@@ -65,6 +65,7 @@ export async function tick(config, state, opts) {
     const present = await isDevicePresent({ ...device, interface: networkInterface }, neighbors);
     if (!present) continue;
     if (isAllowedNow(device.allowed, now)) continue;
+    const { mantis_url: _omitted, ...safeDevice } = device;
     await fireWithCooldown({
       key: `device:${device.name}:unexpected-online`,
       state,
@@ -78,7 +79,7 @@ export async function tick(config, state, opts) {
       mac: normalizeMac(device.mac),
       ip: device.ip,
       networkInterface,
-      payload: { device, present, at: now.toISOString() },
+      payload: { device: safeDevice, present, at: now.toISOString() },
     });
   }
 
@@ -345,12 +346,12 @@ export async function fireWithCooldown({
 
   const headers = {
     "Content-Type": "application/json",
-    "X-Mantis-Source": source,
-    "X-Mantis-Event": event,
-    "X-Mantis-Device": device ?? "",
-    "X-Mantis-Iot-Mac": mac ?? "",
-    "X-Mantis-Iot-Ip": ip ?? "",
-    "X-Mantis-Network-Interface": networkInterface ?? "",
+    "X-Mantis-Source": sanitizeHeaderValue(source),
+    "X-Mantis-Event": sanitizeHeaderValue(event),
+    "X-Mantis-Device": sanitizeHeaderValue(device),
+    "X-Mantis-Iot-Mac": sanitizeHeaderValue(mac),
+    "X-Mantis-Iot-Ip": sanitizeHeaderValue(ip),
+    "X-Mantis-Network-Interface": sanitizeHeaderValue(networkInterface),
   };
 
   if (dryRun) {
@@ -378,6 +379,23 @@ export async function fireWithCooldown({
     console.error("fire failed", event, device ?? "-", err instanceof Error ? err.message : String(err));
     return false;
   }
+}
+
+/**
+ * Fetch rejects header values containing characters above U+00FF (ByteString)
+ * or CR/LF. Normalise punctuation and strip control/non-ASCII chars so a device
+ * named e.g. "Mom’s iPad" or "Camera 🎥" still alerts reliably (the full UTF-8
+ * device name remains in the JSON payload).
+ */
+function sanitizeHeaderValue(value) {
+  if (value === undefined || value === null) return "";
+  return String(value)
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[^\x20-\x7e]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function isAllowedNow(windows, now) {

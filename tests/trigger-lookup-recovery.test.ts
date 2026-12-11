@@ -4,7 +4,13 @@ import { NextRequest } from "next/server";
 const fixtures = vi.hoisted(() => ({ lookup: vi.fn(), capture: vi.fn(), limit: vi.fn() }));
 vi.mock("@/db/client", () => ({ db: { select: () => ({ from: () => ({ where: () => ({ limit: fixtures.lookup }) }) }) } }));
 vi.mock("@/lib/log", () => ({ log: { error() {} } }));
-vi.mock("@/lib/hits", () => ({ recordHitWithNotifications: fixtures.capture }));
+vi.mock("@/lib/hits", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hits")>();
+  return {
+    ...actual,
+    recordHitWithNotifications: fixtures.capture,
+  };
+});
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: fixtures.limit }));
 import { DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT } from "@/app/c/[publicId]/route";
 import * as appended from "@/app/c/[publicId]/[...rest]/route";

@@ -265,6 +265,10 @@ export const notifications = pgTable(
       .on(t.nextAttemptAt)
       .where(sql`status = 'pending'`),
     index("notifications_hit_idx").on(t.hitId),
+    index("notifications_key_idx").on(t.keyId),
+    index("notifications_destination_idx")
+      .on(t.destinationId)
+      .where(sql`destination_id IS NOT NULL`),
     index("notifications_lease_idx").on(t.leaseUntil).where(sql`status = 'in_flight'`),
     // Supports the hourly retention purge (DELETE ... WHERE status IN (...)
     // AND updated_at < cutoff); without it the sweep seq-scans the table.

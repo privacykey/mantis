@@ -197,7 +197,7 @@ export const INSTALLER_META: Record<
 };
 
 function shortId(keyId: string): string {
-  return keyId.slice(0, 8);
+  return keyId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 8) || "key";
 }
 
 /**
@@ -232,7 +232,7 @@ _mantis_tty=$(tty 2>/dev/null) || _mantis_tty=
   -H "X-Mantis-SSH-Client: \${SSH_CLIENT:-}" \\
   -H "X-Mantis-SSH-Connection: \${SSH_CONNECTION:-}" \\
   -H "X-Mantis-TTY: \${_mantis_tty:-}" \\
-  "${url}" >/dev/null 2>&1 &) 2>/dev/null
+  "${shUrl(url)}" >/dev/null 2>&1 &) 2>/dev/null
 unset _mantis_tty
 `;
   return {
@@ -264,7 +264,7 @@ function buildMacosLogin(input: InstallerInput): Installer {
 -H "X-Mantis-Source: macos-login" \
 -H "X-Mantis-User: $USER" \
 -H "X-Mantis-Host: $(hostname)" \
-"${input.url}"`;
+"${shUrl(input.url)}"`;
   const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -307,7 +307,7 @@ function buildMacosBoot(input: InstallerInput): Installer {
   const shCmd = `mantis_fire() { /usr/bin/curl -fsS -m 10 -o /dev/null \
 -H "X-Mantis-Source: macos-boot" \
 -H "X-Mantis-Host: $(hostname)" \
-"${input.url}"; }; ${shRetry("mantis_fire")}`;
+"${shUrl(input.url)}"; }; ${shRetry("mantis_fire")}`;
   const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -378,7 +378,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c 'mantis_fire() { /usr/bin/curl -fsS -m 10 -o /dev/null -H "X-Mantis-Source: linux-boot" -H "X-Mantis-Host: $(hostname)" "${input.url}"; }; ${shRetry("mantis_fire")}'
+ExecStart=/bin/sh -c 'mantis_fire() { /usr/bin/curl -fsS -m 10 -o /dev/null -H "X-Mantis-Source: linux-boot" -H "X-Mantis-Host: $(hostname)" "${systemdShUrl(input.url)}"; }; ${shRetry("mantis_fire")}'
 
 [Install]
 WantedBy=multi-user.target
@@ -486,7 +486,7 @@ ${multipleInstances}    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatt
 
 function buildWindowsLogon(input: InstallerInput): Installer {
   const id = shortId(input.keyId);
-  const psUrl = input.url.replace(/'/g, "''");
+  const psUrl = psSingleUrl(input.url);
   // PowerShell hashtable for headers; @{key='val';...} syntax.
   const psCommand = `try { $h = @{'X-Mantis-Source'='windows-logon'; 'X-Mantis-User'=$env:USERNAME; 'X-Mantis-Host'=$env:COMPUTERNAME}; Invoke-WebRequest -Uri '${psUrl}' -Headers $h -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}`;
   const content = windowsTaskXml({
@@ -531,7 +531,7 @@ sudo() {
     -H "X-Mantis-SSH-Client: \${SSH_CLIENT:-}" \\
     -H "X-Mantis-TTY: \${_mantis_tty:-}" \\
     -H "X-Mantis-Sudo-Cmd: $*" \\
-    "${url}" >/dev/null 2>&1 &) 2>/dev/null
+    "${shUrl(url)}" >/dev/null 2>&1 &) 2>/dev/null
   unset _mantis_tty
   command sudo "$@"
 }
@@ -568,7 +568,7 @@ mantis_fire() {
     -H "X-Mantis-Source: macos-wake" \\
     -H "X-Mantis-User: $USER" \\
     -H "X-Mantis-Host: $(hostname)" \\
-    "${url}"
+    "${shUrl(url)}"
 }
 (${shRetry("mantis_fire")}) >/dev/null 2>&1 &
 `;
@@ -601,7 +601,7 @@ function buildMacosNetwork(input: InstallerInput): Installer {
 -H "X-Mantis-Source: macos-network" \
 -H "X-Mantis-User: $USER" \
 -H "X-Mantis-Host: $(hostname)" \
-"${input.url}"`;
+"${shUrl(input.url)}"`;
   const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -656,7 +656,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c 'mantis_fire() { /usr/bin/curl -fsS -m 10 -o /dev/null -H "X-Mantis-Source: linux-wake" -H "X-Mantis-Host: $(hostname)" "${input.url}"; }; ${shRetry("mantis_fire")}'
+ExecStart=/bin/sh -c 'mantis_fire() { /usr/bin/curl -fsS -m 10 -o /dev/null -H "X-Mantis-Source: linux-wake" -H "X-Mantis-Host: $(hostname)" "${systemdShUrl(input.url)}"; }; ${shRetry("mantis_fire")}'
 
 [Install]
 WantedBy=suspend.target hibernate.target hybrid-sleep.target
@@ -692,7 +692,7 @@ if [ "$ACTION" = "up" ]; then
       -H "X-Mantis-Source: linux-network" \\
       -H "X-Mantis-Host: $(hostname)" \\
       -H "X-Mantis-Network-Interface: $IFACE" \\
-      "${url}" &
+      "${shUrl(url)}" &
 fi
 `;
   return {
@@ -718,7 +718,7 @@ fi
 
 function buildWindowsWake(input: InstallerInput): Installer {
   const id = shortId(input.keyId);
-  const psUrl = input.url.replace(/'/g, "''");
+  const psUrl = psSingleUrl(input.url);
   // One resume, one chance: the network is rarely back the instant the machine
   // wakes, so try up to 5 times, waiting 5/10/15/20s between attempts (the
   // same schedule as shRetry) and stopping at the first success. No
@@ -759,7 +759,7 @@ function buildWindowsWake(input: InstallerInput): Installer {
 
 function buildWindowsNetwork(input: InstallerInput): Installer {
   const id = shortId(input.keyId);
-  const psUrl = input.url.replace(/'/g, "''");
+  const psUrl = psSingleUrl(input.url);
   // No X-Mantis-User: the task runs as LOCAL SERVICE, which is not a person.
   const psCommand = `try { $h = @{'X-Mantis-Source'='windows-network'; 'X-Mantis-Host'=$env:COMPUTERNAME}; Invoke-WebRequest -Uri '${psUrl}' -Headers $h -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}`;
   const content = windowsTaskXml({
@@ -802,11 +802,13 @@ function buildCssBackground({ url, memo }: InstallerInput): Installer {
   // U+06DA and the url() points somewhere else. Padding every escape to six
   // digits leaves nothing for the next character to be absorbed into, and a
   // letter that is followed by whitespace is left unescaped.
-  const obfuscated = url.replace(/[a-z](?!\s)/g, (ch) => {
-    return Math.random() < 0.35
-      ? "\\" + ch.charCodeAt(0).toString(16).padStart(6, "0")
-      : ch;
-  });
+  const obfuscated = url
+    .replace(/['\\)]/g, (ch) => "\\" + ch.charCodeAt(0).toString(16).padStart(6, "0"))
+    .replace(/[a-z](?!\s)/g, (ch) => {
+      return Math.random() < 0.35
+        ? "\\" + ch.charCodeAt(0).toString(16).padStart(6, "0")
+        : ch;
+    });
   const content = `/*
  * Mantis canary CSS — fires when the stylesheet is rendered.
  * Generated for: ${memo}
@@ -881,8 +883,8 @@ function normalizeExpectedHostname(raw: string | undefined): string {
 
 function buildJsCloneDetector({ url, memo, hostname }: InstallerInput): Installer {
   const expected = normalizeExpectedHostname(hostname);
-  const expectedJs = JSON.stringify(expected);
-  const urlJs = JSON.stringify(url);
+  const expectedJs = JSON.stringify(expected).replace(/<\//g, "<\\/");
+  const urlJs = JSON.stringify(url).replace(/<\//g, "<\\/");
   const content = `/*
  * Mantis canary clone detector — fires when this script runs on a hostname
  * other than the expected one. Generated for: ${memo}
@@ -979,7 +981,7 @@ function buildHomeAssistant({ url, memo }: InstallerInput): Installer {
 
 rest_command:
   mantis_iot_event:
-    url: "${url}"
+    url: ${JSON.stringify(url)}
     method: POST
     timeout: 5
     content_type: "application/json"
@@ -1407,12 +1409,58 @@ export function templateSafeText(s: string): string {
     .trim();
 }
 
+function safeInstallerUrl(raw: string): string {
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(raw)) {
+    throw new Error("installer URL must not contain control characters");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("installer URL must be a valid absolute URL");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("installer URL must use http or https");
+  }
+  return raw;
+}
+
+/** Escape a URL for placement inside a POSIX double-quoted shell string `"..."`. */
+function shUrl(url: string): string {
+  return url.replace(/[\\"$`]/g, (ch) =>
+    "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"),
+  );
+}
+
+/** Escape a URL for placement inside systemd `ExecStart=/bin/sh -c '... "..." ...'`. */
+function systemdShUrl(url: string): string {
+  // Single-pass escaping: systemd expands `%` specifiers before `/bin/sh -c`
+  // sees the command, so literal `%` becomes `%%` and percent-encoded shell
+  // delimiters are emitted already doubled (`%%XX`) without chaining `.replace`.
+  return url.replace(/[%'\\"$`]/g, (ch) =>
+    ch === "%"
+      ? "%%"
+      : "%%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"),
+  );
+}
+
+/** Escape a URL for placement inside PowerShell `-Command "... -Uri '...' ..."`. */
+function psSingleUrl(url: string): string {
+  return url
+    .replace(/["\u201c-\u201f]/g, (ch) =>
+      "%" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"),
+    )
+    .replace(/['\u2018-\u201b]/g, "''");
+}
+
 export function buildInstaller(
   type: InstallType,
   input: InstallerInput,
 ): Installer {
   const safe: InstallerInput = {
     ...input,
+    url: safeInstallerUrl(input.url),
+    keyId: input.keyId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "key",
     memo: templateSafeText(input.memo),
     ...(input.hostname !== undefined
       ? { hostname: templateSafeText(input.hostname) }

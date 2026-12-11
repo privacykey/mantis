@@ -99,6 +99,15 @@ describe("shellRcDetector", () => {
     const r = await shellRcDetector.run(ctx(home));
     expect(r.findings).toEqual([]);
   });
+
+  it("detects guarded dot-source lines emitted by device bundles", async () => {
+    home = stageHome({
+      ".zshrc": '[ -f "$HOME/.mantis.sh" ] && . "$HOME/.mantis.sh"\n',
+    });
+    const r = await shellRcDetector.run(ctx(home));
+    expect(r.findings).toHaveLength(1);
+    expect(r.findings[0]).toMatchObject({ kind: "shell-rc", severity: "confirmed" });
+  });
 });
 
 describe("shellHookFileDetector", () => {

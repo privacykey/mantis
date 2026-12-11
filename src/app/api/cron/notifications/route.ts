@@ -15,6 +15,8 @@ const UNAUTH_RATE_LIMIT = { limit: 10, windowMs: 60_000 } as const;
 // Don't START a retention sweep once the drain has used this much of
 // maxDuration; the hourly slot is left unclaimed, so the next call picks it up.
 const SWEEP_LATEST_START_MS = 40_000;
+// Stop claiming new batches before maxDuration (60s) hard-kills the handler.
+const DRAIN_DEADLINE_MS = 45_000;
 
 function authorized(req: NextRequest): boolean {
   if (!CRON_SECRET) return false; // fail closed when no shared secret is set
@@ -58,15 +60,15 @@ async function handle(req: NextRequest): Promise<Response> {
   }
 
   const url = new URL(req.url);
-  const max = Math.min(
-    1000,
-    Math.max(1, Number(url.searchParams.get("max") ?? "200")),
-  );
+  const rawMax = Number(url.searchParams.get("max") ?? "200");
+  const max = Number.isFinite(rawMax)
+    ? Math.min(1000, Math.max(1, Math.trunc(rawMax)))
+    : 200;
 
   const startedAt = Date.now();
   let processed = 0;
   try {
-    while (processed < max) {
+    while (processed < max && Date.now() - startedAt < DRAIN_DEADLINE_MS) {
       const batch = await processBatch(Math.min(25, max - processed));
       if (batch === 0) break;
       processed += batch;

@@ -197,7 +197,10 @@ case "$DB_MODE" in
   mpg)
     CLUSTER="$APP-db"
     info "creating Managed Postgres cluster '$CLUSTER' (plan: $DB_PLAN)"
-    if "$FLY" mpg list 2>/dev/null | grep -q "[[:space:]]$CLUSTER[[:space:]]\|^$CLUSTER[[:space:]]"; then
+    if ! EXISTING_MPG="$("$FLY" mpg list)"; then
+      die "could not list Managed Postgres clusters ('$FLY mpg list' failed) — refusing to risk creating a duplicate billed cluster"
+    fi
+    if grep -Eq "(^|[[:space:]])${CLUSTER}([[:space:]]|$)" <<<"$EXISTING_MPG"; then
       info "cluster '$CLUSTER' already exists — skipping create"
     else
       run "$FLY" mpg create --name "$CLUSTER" --region "$REGION" --plan "$DB_PLAN" "${ORG_ARGS[@]+"${ORG_ARGS[@]}"}"
@@ -247,17 +250,25 @@ BOOTSTRAP_KEY=""
 if [ "$DRY_RUN" = "1" ]; then
   echo "   [dry-run] $FLY secrets list --app $APP   # check for MANTIS_API_KEY_PEPPER"
   echo "   [dry-run] printf 'MANTIS_API_KEY_PEPPER=…\\nBOOTSTRAP_API_KEY=…' | $FLY secrets import --app $APP"
-elif "$FLY" secrets list --app "$APP" 2>/dev/null | grep -q 'MANTIS_API_KEY_PEPPER'; then
-  info "MANTIS_API_KEY_PEPPER already set — NOT rotating it (would invalidate every API key)"
 else
-  info "generating MANTIS_API_KEY_PEPPER + first admin key"
-  PEPPER="$(openssl rand -base64 32)"
-  # Format required by isWellFormedApiKey(): mantis_live_ + >16 chars.
-  BOOTSTRAP_KEY="mantis_live_$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-32)"
-  # Piped via `secrets import` (stdin) so neither value lands in argv or history.
-  printf 'MANTIS_API_KEY_PEPPER=%s\nBOOTSTRAP_API_KEY=%s\n' "$PEPPER" "$BOOTSTRAP_KEY" \
-    | "$FLY" secrets import --app "$APP"
-  unset PEPPER
+  # Fail closed: capture secrets output first (no pipe to `grep -q`, which can
+  # SIGPIPE `fly` under `set -o pipefail` and falsely enter the rotate branch).
+  if ! EXISTING_SECRETS="$("$FLY" secrets list --app "$APP")"; then
+    die "could not list Fly secrets for '$APP' — refusing to generate a new MANTIS_API_KEY_PEPPER (would invalidate every existing API key)"
+  fi
+  if grep -q 'MANTIS_API_KEY_PEPPER' <<<"$EXISTING_SECRETS"; then
+    info "MANTIS_API_KEY_PEPPER already set — NOT rotating it (would invalidate every API key)"
+  else
+    info "generating MANTIS_API_KEY_PEPPER + first admin key"
+    PEPPER="$(openssl rand -base64 32)"
+    # Format required by isWellFormedApiKey(): mantis_live_ + >16 chars.
+    # Avoid piping into `cut` under `pipefail` (can fail with SIGPIPE).
+    BOOTSTRAP_KEY="mantis_live_$(openssl rand -hex 16)"
+    # Piped via `secrets import` (stdin) so neither value lands in argv or history.
+    printf 'MANTIS_API_KEY_PEPPER=%s\nBOOTSTRAP_API_KEY=%s\n' "$PEPPER" "$BOOTSTRAP_KEY" \
+      | "$FLY" secrets import --app "$APP"
+    unset PEPPER
+  fi
 fi
 
 # --- deploy ----------------------------------------------------------------

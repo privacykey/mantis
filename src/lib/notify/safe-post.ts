@@ -77,21 +77,27 @@ export async function safePostJson(
       redirect: "manual",
       dispatcher: safeDispatcher,
     });
-    if (res.status >= 300 && res.status < 400) {
-      // Status and Location ORIGIN only. A redirect commonly repeats the
-      // request path or query (http → https, trailing slash), and for a
-      // webhook that path is the credential; the error text is stored in
-      // notifications.last_error and shown with the hit.
-      throw new Error(
-        `HTTP ${res.status} redirect to ${redirectOrigin(res.headers.get("location"), url)} — refusing to follow`,
-      );
-    }
-    if (!res.ok) {
-      // Status line only — never echo the target's response body into the
-      // error. It surfaces to the key owner via notifications.last_error, and
-      // paired with any SSRF gap would turn the sender into an internal-
-      // response oracle.
-      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    try {
+      if (res.status >= 300 && res.status < 400) {
+        // Status and Location ORIGIN only. A redirect commonly repeats the
+        // request path or query (http → https, trailing slash), and for a
+        // webhook that path is the credential; the error text is stored in
+        // notifications.last_error and shown with the hit.
+        throw new Error(
+          `HTTP ${res.status} redirect to ${redirectOrigin(res.headers.get("location"), url)} — refusing to follow`,
+        );
+      }
+      if (!res.ok) {
+        // Status line only — never echo the target's response body into the
+        // error. It surfaces to the key owner via notifications.last_error, and
+        // paired with any SSRF gap would turn the sender into an internal-
+        // response oracle.
+        throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      }
+    } finally {
+      // Cancel/release the response body so undici returns the socket cleanly
+      // to safeDispatcher's keep-alive pool instead of holding buffers until timeout.
+      await res.body?.cancel().catch(() => {});
     }
   } finally {
     clearTimeout(timer);

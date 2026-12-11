@@ -806,11 +806,13 @@ function buildReadme(input: DeviceBundleInput): string {
  * end the string or start a substitution — a memo is operator-supplied text.
  */
 function shq(s: string): string {
-  return s.replace(/[\\"$`]/g, "");
+  return s.replace(/[\\"$`\u2018-\u201f]/g, "");
 }
 
 function psq(s: string): string {
-  return s.replace(/["`$]/g, "");
+  // PowerShell treats Unicode quotation marks (U+2018..U+201F) and em/en dashes
+  // as syntax-equivalent to ASCII quotes/hyphens; strip them alongside ASCII delimiters.
+  return s.replace(/["`$\u2018-\u201f\u2013-\u2015\u2039\u203a]/g, "");
 }
 
 /** Escape a marker for use inside a sed address. */

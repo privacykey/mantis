@@ -52,6 +52,15 @@ describe("systemdDetector", () => {
     expect(r.findings[0]!.summary).toContain("canary-wake-xyz67890.service");
   });
 
+  it("finds edge systemd units whose short keyId contains underscores or hyphens", async () => {
+    home = stageHome({
+      ".config/systemd/user/mantis-ab_cd-12.service": SAMPLE_UNIT,
+    });
+    const r = await systemdDetector.run(ctx(home));
+    expect(r.findings).toHaveLength(1);
+    expect(r.findings[0]!.summary).toContain("mantis-ab_cd-12.service");
+  });
+
   it("ignores non-mantis units", async () => {
     home = stageHome({
       ".config/systemd/user/syncthing.service": "[Unit]\nDescription=Syncthing\n",

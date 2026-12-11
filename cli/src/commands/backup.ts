@@ -22,7 +22,7 @@ import {
   type BackupProfile,
 } from "../lib/backup.js";
 import { c, emit, fail, isJsonMode, safeText, mark } from "../lib/out.js";
-import { pluginAddCmd } from "./plugin.js";
+import { installPlugin, parseInstallSpec } from "../lib/plugins/install.js";
 
 export type BackupCmdOpts = {
   out?: string;
@@ -249,15 +249,20 @@ export async function restoreCmd(
     await useProfile(payload.currentProfile);
   }
 
-  // Plugins: best-effort. A missing repo / network failure shouldn't tank
-  // the whole restore — we collect errors and report.
+  // Plugins: best-effort. Call installPlugin() directly (not pluginAddCmd,
+  // which calls process.exit(1) and emits its own --json document), and refuse
+  // local filesystem specs from a backup bundle.
   const pluginsRestored: string[] = [];
   const pluginsFailed: Array<{ name: string; reason: string }> = [];
   if (!opts.skipPlugins) {
     for (const p of payload.plugins) {
-      const spec = pluginSpec(p);
+      const specStr = pluginSpec(p);
       try {
-        await pluginAddCmd(spec);
+        const parsedSpec = parseInstallSpec(specStr);
+        if (parsedSpec.kind !== "github") {
+          throw new Error("local plugin paths are not restored from backup bundles");
+        }
+        await installPlugin(parsedSpec);
         pluginsRestored.push(p.name);
       } catch (err) {
         pluginsFailed.push({

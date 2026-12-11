@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { safeText } from "../../../lib/out.js";
 import type { Detector, Finding } from "../types.js";
@@ -25,11 +25,11 @@ const HOOK_FILES = [
 ] as const;
 
 const SOURCE_LINE_RE =
-  /\bsource\s+(["']?)(~\/(?:\.mantis|\.canary)[^"'\s]*\1|\$HOME\/\.\.\.[^"'\s]*)/;
-// Less strict — matches `source ~/.mantis.sh`, `source "~/.canary-sudo.sh"`,
-// `. ~/.mantis.sh`, etc.
+  /\bsource\s+(["']?)(~\/(?:\.mantis|\.canary)[^"'\s]*\1|\$HOME\/(?:\.mantis|\.canary)[^"'\s]*)/;
+// Matches `source ~/.mantis.sh`, `source "~/.canary-sudo.sh"`, `. ~/.mantis.sh`,
+// and guarded bundle lines such as `[ -f "$HOME/.mantis.sh" ] && . "$HOME/.mantis.sh"`.
 const SOURCE_OR_DOT_RE =
-  /^\s*(?:source|\.)\s+["']?(~\/\.(?:mantis|canary)[^"'\s]*|\$HOME\/\.(?:mantis|canary)[^"'\s]*)["']?/m;
+  /(?:^|&&|\|\||;)\s*(?:source|\.)\s+["']?(~\/\.(?:mantis|canary)[^"'\s]*|\$HOME\/\.(?:mantis|canary)[^"'\s]*)["']?/m;
 
 const HEADER_HINT_RE = /X-(?:Mantis|Canary)-(?:Source|User|Host|SSH-Client|SSH-Connection|TTY|Sudo-Cmd|Network-Interface):/i;
 
@@ -180,11 +180,18 @@ function scanRcContent(absPath: string, content: string, relName: string): Findi
 
 async function readUpTo(path: string, maxBytes: number): Promise<string | null> {
   try {
-    const buf = await readFile(path, { encoding: null });
-    if (buf.length > maxBytes) {
-      return buf.subarray(0, maxBytes).toString("utf8");
+    const fh = await open(path, "r");
+    try {
+      const s = await fh.stat();
+      if (!s.isFile()) return null;
+      const toRead = Math.min(s.size, maxBytes);
+      if (toRead === 0) return "";
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await fh.read(buf, 0, toRead, 0);
+      return buf.subarray(0, bytesRead).toString("utf8");
+    } finally {
+      await fh.close();
     }
-    return buf.toString("utf8");
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "EISDIR") return null;

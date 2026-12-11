@@ -208,6 +208,52 @@ export async function requireApiKey(
   }
 }
 
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * Verify that a cookie-authenticated state-changing request came from the same
+ * origin (blocking both cross-site and same-site sibling-subdomain CSRF under
+ * SameSite=Lax). Bearer-authenticated API/CLI requests do not use cookies and
+ * are exempt.
+ */
+export function isSameOriginSessionRequest(req: NextRequest): boolean {
+  if (SAFE_METHODS.has(req.method.toUpperCase())) return true;
+
+  const fetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return false;
+  }
+
+  const expectedHost = (
+    (process.env.TRUST_PROXY_HEADERS === "1"
+      ? req.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
+      : null) ||
+    req.headers.get("host")?.trim() ||
+    new URL(req.url).host
+  ).toLowerCase();
+
+  const origin = req.headers.get("origin")?.trim();
+  if (origin) {
+    if (origin.toLowerCase() === "null") return false;
+    try {
+      return new URL(origin).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  const referer = req.headers.get("referer")?.trim();
+  if (referer) {
+    try {
+      return new URL(referer).host.toLowerCase() === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 // Allow either Bearer token (CLI/API) or the session cookie (dashboard browser).
 // Always full-scope: everything session-reachable is dashboard surface, which
 // enrollment-scoped keys must not touch (login rejects them too).
@@ -224,7 +270,18 @@ export async function requireApiKeyOrSession(
     }
     const { getSessionApiKey } = await import("@/lib/session");
     const session = await getSessionApiKey();
-    if (session) return { ok: true, key: session };
+    if (session) {
+      if (!isSameOriginSessionRequest(req)) {
+        return {
+          ok: false,
+          res: NextResponse.json(
+            { error: "forbidden", message: "cross-origin session request rejected" },
+            { status: 403 },
+          ),
+        };
+      }
+      return { ok: true, key: session };
+    }
     return { ok: false, res: unauthorized("missing Authorization or session") };
   } catch {
     return authenticationUnavailable();

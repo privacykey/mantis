@@ -180,8 +180,11 @@ export async function replaceDestinations(
     }
     const rows: Array<{ destination: NotificationDestination; carried: boolean }> = [];
     const retained = new Set<string>();
+    const seenPairs = new Set<string>();
     for (const input of inputs) {
       const pair = `${input.channel}\0${input.target}`;
+      if (seenPairs.has(pair)) continue;
+      seenPairs.add(pair);
       const carry = byPair.get(pair)?.shift();
       if (carry) {
         retained.add(carry.id);
@@ -279,8 +282,11 @@ export async function replaceGlobalDestinations(
     }
     const rows: Array<{ destination: NotificationDestination; carried: boolean }> = [];
     const retained = new Set<string>();
+    const seenPairs = new Set<string>();
     for (const input of inputs) {
       const pair = `${input.channel}\0${input.target}`;
+      if (seenPairs.has(pair)) continue;
+      seenPairs.add(pair);
       const carry = byPair.get(pair)?.shift();
       if (carry) {
         retained.add(carry.id);

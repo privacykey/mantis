@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 
 /**
@@ -166,12 +166,15 @@ export async function walkText(opts: WalkOptions): Promise<WalkResult> {
 
         let content: string;
         try {
-          const buf = await readFile(path);
-          content =
-            buf.length > MAX_FILE_SIZE
-              ? buf.subarray(0, MAX_FILE_SIZE).toString("utf8")
-              : buf.toString("utf8");
-          if (buf.length > MAX_FILE_SIZE) truncated = true;
+          const fh = await open(path, "r");
+          try {
+            const buf = Buffer.allocUnsafe(readSize);
+            const { bytesRead } = await fh.read(buf, 0, readSize, 0);
+            content = buf.subarray(0, bytesRead).toString("utf8");
+          } finally {
+            await fh.close();
+          }
+          if (st.size > MAX_FILE_SIZE) truncated = true;
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
           if (code === "EACCES" || code === "EPERM") opts.onPermissionDenied?.(path);
